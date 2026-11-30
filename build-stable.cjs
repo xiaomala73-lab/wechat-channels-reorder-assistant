@@ -3,11 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.1';
+const version = '0.2.2';
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview'],
-  ['chase', 'qianchuan-chase-windows', '0.5.1', 'autoRunSummary'],
+  ['chase', 'qianchuan-chase-windows', '0.5.2', 'autoRunSummary'],
 ];
 
 function source(directory, stem, currentVersion) {

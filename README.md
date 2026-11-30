@@ -1,5 +1,7 @@
 # 千川与视频号油猴脚本
 
+**千川总控 v0.2.0（Windows）** · [安装总控和三个配套助手](https://github.com/xiaomala73-lab/wechat-channels-reorder-assistant/tree/codex/qianchuan-orchestrator-v0.2.0#安装与订阅)
+
 所有脚本都在仓库根目录。用装有 Tampermonkey 的浏览器打开下方链接，即可安装对应版本。
 
 ## 安装与订阅

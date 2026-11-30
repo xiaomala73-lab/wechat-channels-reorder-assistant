@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         巨量千川素材追投助手（安全锁定版）
 // @namespace    local.qianchuan.chase
-// @version      0.4.43
-// @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-windows.user.js
-// @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-windows.user.js
+// @version      0.5.1
 // @description  商品日期追投可设最终尾组最低数量；直播日期允许未审核素材；整组复核补选；提交失败限重试一次
 // @match        https://qianchuan.jinritemai.com/overall-prom*
 // @run-at       document-idle
+// @sandbox      DOM
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -2748,7 +2747,7 @@
     }
   }
 
-  async function start(manualResume = false) {
+  async function start(manualResume = false, orchestrationId = '') {
     if (state.busy) return;
     try { if (manualResume !== true) readFormSnapshot(); } catch (error) { setPhase('开始前检查失败：' + error.message); return; }
     state.busy = true;
@@ -2823,7 +2822,8 @@
         startedAt: new Date().toISOString(),
         groups: [],
         logs: [],
-        stopReason: ''
+        stopReason: '',
+        orchestrationId
       };
       state.currentRun = run;
       if (state.resumeRun) {
@@ -2946,7 +2946,7 @@
       '</style>',
       '<button class="launcher" id="launch" title="点击展开，拖动可调整位置" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', ';top:', esc(state.launcherTop), '%">追投助手</button>',
       '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-      '<div class="head"><strong>千川素材追投助手 v0.4.43</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
+      '<div class="head"><strong>千川素材追投助手 v0.5.0</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
       '<div class="body">',
       '<div class="card"><div class="muted">锁定账户 / ', cfg.planKind === 'live' ? '推直播间计划' : '商品自选计划', '</div>',
       '<strong>', esc(cfg.accountName || '尚未锁定'), '</strong><br>',
@@ -3066,7 +3066,7 @@
     shadow.getElementById('close').onclick = function () { state.open = false; render(); };
     shadow.getElementById('capture').onclick = captureCurrent;
     var batchButton = shadow.getElementById('batch-start');
-    if (batchButton) batchButton.onclick = startLiveBatch;
+    if (batchButton) batchButton.onclick = event => { if (event.isTrusted) void startLiveBatch(); };
     var batchReset = shadow.getElementById('batch-reset');
     if (batchReset) batchReset.onclick = function () {
       if (state.busy) return;
@@ -3120,9 +3120,9 @@
     if (dash) dash.onchange = function () { cfg.dashPolicy = dash.value; };
     var strategy = shadow.getElementById('roi-strategy');
     if (strategy) strategy.onchange = function () { cfg.roiStrategy = strategy.value; render(); };
-    shadow.getElementById('start').onclick = () => start();
+    shadow.getElementById('start').onclick = event => { if (event.isTrusted) void start(); };
     const resume = shadow.getElementById('resume');
-    if (resume) resume.onclick = () => start(true);
+    if (resume) resume.onclick = event => { if (event.isTrusted) void start(true); };
     const closeRun = shadow.getElementById('close-run');
     if (closeRun) closeRun.onclick = closePausedRun;
     shadow.getElementById('recheck').onclick = recheckPending;
@@ -3142,6 +3142,99 @@
     }
   }
 
+  function installQcAuto(name, statusFn, commands) {
+    const channel = 'qc-orchestrator-v2';
+    const scope = String(performance.timeOrigin);
+    let controller = '';
+    let last = null;
+    const reply = () => {
+      if (!controller) return;
+      let status;
+      try { status = statusFn(); }
+      catch (error) { status = { statusError: error.message }; }
+      window.postMessage({ channel, scope, type: 'status', name, at: Date.now(), lastCmd: last, ...status }, controller);
+    };
+    window.addEventListener('tampermonkey:message', event => {
+      const message = event.data;
+      if (!message || message.channel !== channel || message.scope !== scope || message.name !== name ||
+          typeof event.source !== 'string' || !event.source.startsWith('tampermonkey:')) return;
+      if (message.type === 'discover') {
+        if (last?.state === 'running' && controller !== event.source) return;
+        controller = event.source;
+        reply();
+        return;
+      }
+      if (message.type !== 'command' || event.source !== controller || typeof message.id !== 'string' ||
+          last?.id === message.id || last?.state === 'running') return;
+      const command = Object.hasOwn(commands, message.cmd) ? commands[message.cmd] : null;
+      last = { id: message.id, cmd: message.cmd, state: 'running' };
+      reply();
+      void (async () => {
+        try {
+          if (!command) throw new Error('未知指令：' + message.cmd);
+          const result = await command(message.args || {});
+          last = { ...last, state: 'done', result: result ?? null };
+        } catch (error) {
+          last = { ...last, state: 'error', error: error.message || String(error) };
+        }
+        reply();
+      })();
+    });
+    setInterval(reply, 700);
+  }
+
+  function autoRunSummary(r) {
+    return r ? { id: r.id, status: r.status, startedAt: r.startedAt, accountId: r.accountId, planId: r.planId,
+      orchestrationId: r.orchestrationId || '', pending: (r.groups || []).some(g => g.status !== 'prepared' && (!g.uiSuccess || ['possible_duplicate', 'mismatch'].includes(g.status))),
+      groups: (r.groups || []).length,
+      verified: (r.groups || []).filter(function (g) { return g.status === 'verified'; }).length,
+      stopReason: r.stopReason || '', manuallyClosed: !!r.manuallyClosed } : null;
+  }
+  installQcAuto('chase', function () {
+    var cfg = state.config, cp = null;
+    try { cp = chaseCheckpoint(cfg); } catch (_) { cp = null; }
+    var runs = journal.runs.filter(function (r) { return r.accountId === cfg.accountId && r.planId === cfg.planId; });
+    return { busy: state.busy, refreshing: state.refreshing, open: state.open !== false, phase: state.phase,
+      lock: cfg.accountId ? { accountId: cfg.accountId, planId: cfg.planId, planName: cfg.planName, planKind: cfg.planKind } : null,
+      checkpoint: cp ? { runId: cp.runId, page: cp.page } : null,
+      currentRun: autoRunSummary(state.currentRun), lastRun: autoRunSummary(runs[runs.length - 1]),
+      refreshPending: !!GM_getValue(REFRESH_KEY, null) };
+  }, {
+    lock: async function (args) {
+      state.open = true;
+      render();
+      const target = context('creative', true);
+      if (args.accountId !== target.accountId || args.planId !== target.planId) throw new Error('追投页面账户或计划不符');
+      if (state.busy) throw new Error('追投助手正在执行，不能锁定');
+      await captureCurrent();
+      if (!state.config.accountId || (args.planId && state.config.planId !== String(args.planId))) {
+        throw new Error(state.phase || '锁定失败');
+      }
+      return { planId: state.config.planId, planKind: state.config.planKind };
+    },
+    start: async function ({ accountId, planId, orchestrationId }) {
+      if (!orchestrationId || state.config.accountId !== accountId || state.config.planId !== planId) throw new Error('追投账户、计划或运行标识不一致');
+      if (state.busy) throw new Error('追投助手正在执行');
+      if (chaseCheckpoint()) throw new Error('存在未结束的本轮，应使用继续本轮');
+      await start(false, orchestrationId);
+      return { phase: state.phase, run: autoRunSummary(state.currentRun) };
+    },
+    resume: async function ({ orchestrationId, runId }) {
+      if (state.busy) throw new Error('追投助手正在执行');
+      const point = chaseCheckpoint();
+      const previous = point && journal.runs.find(item => item.id === point.runId);
+      if (!orchestrationId || previous?.orchestrationId !== orchestrationId || previous.id !== runId ||
+          autoRunSummary(previous).pending || previous.manuallyClosed) throw new Error('继续记录不属于总控本步，或存在未核实的提交');
+      await start(true);
+      return { phase: state.phase, run: autoRunSummary(state.currentRun) };
+    },
+    inspect: function () {
+      readFormSnapshot();
+      validateConfig();
+      return { ...state.config };
+    },
+    close: function () { state.open = false; render(); return true; }
+  });
   render();
   var savedRefresh = GM_getValue(REFRESH_KEY, null);
   if (savedRefresh) {

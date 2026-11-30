@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         千川调控助手
 // @namespace    local.qianchuan.task-governor
-// @version      0.1.19
-// @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js
-// @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js
+// @version      0.2.1
 // @description  直播高ROI任务追加预算，支持因任务预算不足暂停的任务；低ROI删除；先检查本页再执行
 // @match        https://qianchuan.jinritemai.com/overall-prom*
 // @run-at       document-idle
+// @sandbox      DOM
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -423,11 +422,16 @@
           roiLabels: table.roiLabels,
           accountId: table.d.accountId, planId: table.d.planId, kind: table.d.kind,
           at: Date.now() };
+        state.preview.total = taskTotal(table);
+        state.lastPreview = { ok: true, count: targets.length, at: Date.now() };
         phase('本页 ' + items.length + ' 条任务，符合条件 ' + targets.length + ' 条；请核对下方清单');
         log('检查第 ' + table.page + ' 页：' + targets.length + ' 条符合“' + params.action + '”条件；ROI 列：' + table.roiLabels.join('、') +
           (isProductDelete(params.action) ? '；综合成本和消耗均大于 0，任一 ROI 为“—”或低于阈值：综合营销 ' + params.marketingRoi + '、支付 ' + params.paymentRoi : ''));
         report('已生成本页预览；尚未修改千川任务');
-      } catch (error) { phase('检查失败：' + error.message); report(error.message); }
+      } catch (error) {
+        state.lastPreview = { ok: false, message: error.message, at: Date.now() };
+        phase('检查失败：' + error.message); report(error.message);
+      }
       finally { state.busy = false; render(); }
     }
     function currentPreview() {
@@ -757,7 +761,7 @@
       phase(message);
       report(message + pendingNote);
     }
-    async function executePage(resume = false) {
+    async function executePage(resume = false, orchestrationId = '') {
       if (state.busy) return;
       readCfg();
       state.busy = true; state.stop = false; render();
@@ -769,7 +773,7 @@
         if (!resume && existing) throw new Error('本轮尚未结束，请使用「继续本轮」');
         const preflight = resume ? null : currentPreview();
         const p = resume ? await resumePreview(existing) : {...preflight.p, scope: taskScope(preflight.t)};
-        if (!resume) saveCheckpoint({preview: {...p, targets: []}, remaining: p.targets, pending: null, deleteModeVersion: 2});
+        if (!resume) saveCheckpoint({preview: {...p, orchestrationId, targets: []}, remaining: p.targets, pending: null, deleteModeVersion: 2});
         action = p.params.action;
         phase('正在执行第 ' + p.page + ' 页，共 ' + p.targets.length + ' 条');
         log('开始执行 ' + action + '，任务 ID：' + p.targets.map(x => x.id).join(', '));
@@ -778,11 +782,18 @@
           else if (isProductDelete(action)) await deleteProduct(p);
           else await addBudget(p);
         }
+        const completedRun = p.orchestrationId || orchestrationId;
+        if (completedRun && tabToken) {
+          GM_setValue('qc-governor-completed-v2-' + tabToken,
+            { orchestrationId: completedRun, action, count: p.targets.length });
+        }
         saveCheckpoint(null);
         state.preview = null;
         phase('本页操作完成，请等待平台刷新后再检查下一页');
         report('本页 ' + p.targets.length + ' 条任务已完成；可继续检查当前页或下一页');
+        state.lastExec = { ok: true, action, count: p.targets.length, ids: p.targets.map(x => x.id), at: Date.now() };
       } catch (error) {
+        state.lastExec = { ok: false, action, message: error.message, at: Date.now() };
         state.preview = null;
         phase('已停止：' + error.message);
         report(error.message + '。若平台结果不明确，请人工核对任务 ID，勿直接重试。');
@@ -837,7 +848,7 @@
           !(label === '调控综合营销ROI' && p.roiLabels.includes('调控1小时净成交综合营销ROI'))) : [];
       const previewItems = targets.slice(0, 100).map(x => `<div class="item"><b>${esc(x.name || x.id)}</b><span class="pill">ID ${esc(x.id)}</span>${isProductDelete(p.params.action) ? `${p.roiLabels.includes('调控1小时净成交综合营销ROI') ? `<span class="pill">调控1小时净成交综合营销ROI ${Number.isFinite(x.netMarketingRoi) ? esc(x.netMarketingRoi) : x.netMarketingRoiDash ? '—' : '不可用'}</span>` : ''}${p.roiLabels.includes('调控综合营销ROI') ? `<span class="pill">调控综合营销ROI ${Number.isFinite(x.marketingRoi) ? esc(x.marketingRoi) : x.marketingRoiDash ? '—' : '不可用'}</span>` : ''}${p.roiLabels.includes('调控支付ROI') ? `<span class="pill">调控支付ROI ${Number.isFinite(x.paymentRoi) ? esc(x.paymentRoi) : x.paymentRoiDash ? '—' : '不可用'}</span>` : ''}<span class="pill">综合成本 ${yuan(x.comprehensiveCost)} 元</span><span class="pill">调控消耗 ${yuan(x.spend)} 元</span>` : `<span class="pill">ROI ${esc(x.roi)}</span>`}${Number.isInteger(x.budget) ? `<span class="pill">预算 ${yuan(x.budget)}</span><span class="pill">消耗 ${yuan(x.spend)}</span>` : ''}${p.params.action === 'live-budget' ? `<span class="pill">拟改为 ${yuan(x.budget + p.params.add)}</span>` : ''}</div>`).join('');
       shadow.innerHTML = css + `<button id="launch" class="launcher" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%" title="点击展开，拖动调整位置">调控助手</button>
-        <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川调控助手</strong><small>v0.1.19 · 按计划预填 ROI 和追加预算参数 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
+        <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川调控助手</strong><small>v0.2.0 · 支持千川总控 · 按计划预填 ROI 和追加预算参数 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
         <div class="card"><div class="eyebrow">锁定当前计划</div><div class="title">${esc(lock?.planName || '尚未锁定')}</div><div class="muted">账户 ${esc(lock?.accountId || '—')} · 计划 ${esc(lock?.planId || '—')} · ${lock?.kind === 'live' ? '推直播' : lock?.kind === 'product' ? '推商品' : '未识别'}</div>${needsRelock ? '<div class="hint warn">当前页面与已锁定计划不同，请重新锁定当前计划。</div>' : ''}<div class="row"><button id="lock" class="btn" ${state.busy ? 'disabled' : ''}>锁定当前计划</button></div></div>
         <div class="card"><div class="eyebrow">筛选条件</div><label class="field">本次操作<select id="action" ${fieldDisabled}><option value="">请选择</option>${choices}${protectedMode ? '<option value="' + protectedAction + '" hidden>低 ROI 删除（保留 0 消耗）</option>' : ''}</select></label>${keepZeroButton}${conditionFields}
         ${protectedMode ? '<div class="hint">只筛选调控消耗已确认大于 0 且符合低 ROI 删除条件的任务。</div>' : ''}<div class="hint">锁定商品计划时自动选择低 ROI 删除；名单内预填 ROI，名单外留空。可手动修改；重新锁定或重新选择直播低 ROI 删除会恢复默认值。</div>${conditionHint ? `<div class="hint">${conditionHint}</div>` : ''}</div>
@@ -859,12 +870,13 @@
       shadow.getElementById('minimize').onclick = () => { state.open = false; render(); };
       shadow.getElementById('lock').onclick = lockCurrent;
       shadow.getElementById('preview').onclick = previewPage;
-      shadow.getElementById('execute').onclick = () => {
+      shadow.getElementById('execute').onclick = event => {
+        if (!event.isTrusted) return;
         if (!shadow.getElementById('ack')?.checked) { phase('请先核对并勾选确认本页清单'); return; }
         executePage();
       };
       const resume = shadow.getElementById('resume');
-      if (resume) resume.onclick = () => executePage(true);
+      if (resume) resume.onclick = event => { if (event.isTrusted) void executePage(true); };
       const closeRun = shadow.getElementById('close-run');
       if (closeRun) closeRun.onclick = closePausedRun;
       shadow.getElementById('stop').onclick = () => { state.stop = true; phase('已请求停止；当前未完成的操作会暂停'); };
@@ -885,6 +897,110 @@
     }
     render();
     window.addEventListener('pageshow', e => { if (e.persisted) { state.open = false; state.preview = null; render(); } });
+    function installQcAuto(name, statusFn, commands) {
+      const channel = 'qc-orchestrator-v2';
+      const scope = String(performance.timeOrigin);
+      let controller = '';
+      let last = null;
+      const reply = () => {
+        if (!controller) return;
+        let status;
+        try { status = statusFn(); }
+        catch (error) { status = { statusError: error.message }; }
+        window.postMessage({ channel, scope, type: 'status', name, at: Date.now(), lastCmd: last, ...status }, controller);
+      };
+      window.addEventListener('tampermonkey:message', event => {
+        const message = event.data;
+        if (!message || message.channel !== channel || message.scope !== scope || message.name !== name ||
+            typeof event.source !== 'string' || !event.source.startsWith('tampermonkey:')) return;
+        if (message.type === 'discover') {
+          if (last?.state === 'running' && controller !== event.source) return;
+          controller = event.source;
+          reply();
+          return;
+        }
+        if (message.type !== 'command' || event.source !== controller || typeof message.id !== 'string' ||
+            last?.id === message.id || last?.state === 'running') return;
+        const command = Object.hasOwn(commands, message.cmd) ? commands[message.cmd] : null;
+        last = { id: message.id, cmd: message.cmd, state: 'running' };
+        reply();
+        void (async () => {
+          try {
+            if (!command) throw new Error('未知指令：' + message.cmd);
+            const result = await command(message.args || {});
+            last = { ...last, state: 'done', result: result ?? null };
+          } catch (error) {
+            last = { ...last, state: 'error', error: error.message || String(error) };
+          }
+          reply();
+        })();
+      });
+      setInterval(reply, 700);
+    }
+
+    function autoPreview() {
+      const p = state.preview;
+      return p ? { at: p.at, action: p.params.action, kind: p.kind, accountId: p.accountId, planId: p.planId, page: p.page, size: p.size,
+        filters: p.params, rows: p.targets,
+        total: p.total == null ? null : p.total, count: p.targets.length, ids: p.targets.map(x => x.id) } : null;
+    }
+    installQcAuto('governor', () => {
+      const cp = checkpoint();
+      return { busy: state.busy, open: state.open, phase: state.phase, lock: state.lock, action: cfg.action,
+        paused: !!cp, completion: tabToken ? GM_getValue('qc-governor-completed-v2-' + tabToken, null) : null,
+        checkpointAction: cp?.preview?.params?.action || '',
+        checkpointRun: cp?.preview?.orchestrationId || '', pendingIds: cp?.pending?.ids || [], remaining: cp?.remaining?.length || 0,
+        preview: autoPreview(), lastPreview: state.lastPreview || null, lastExec: state.lastExec || null };
+    }, {
+      lock: ({ accountId, planId }) => {
+        state.open = true;
+        render();
+        const target = detailIdentity();
+        if (target.accountId !== accountId || target.planId !== planId) throw new Error('调控页面账户或计划不符');
+        state.lock = null;
+        if (state.busy) throw new Error('调控助手正在执行，不能锁定');
+        lockCurrent();
+        if (!state.lock || (planId && state.lock.planId !== String(planId))) throw new Error(state.phase || '锁定失败');
+        return { lock: state.lock, action: cfg.action };
+      },
+      setAction: ({ action }) => {
+        if (state.busy) throw new Error('调控助手正在执行，不能切换操作');
+        changeAction(action);
+        if (cfg.action !== action) throw new Error('操作未切换为 ' + action);
+        return { action: cfg.action };
+      },
+      preview: async () => {
+        if (state.busy) throw new Error('调控助手正在执行');
+        state.lastPreview = null;
+        await previewPage();
+        if (!state.lastPreview) throw new Error(state.phase || '检查本页未执行');
+        if (!state.lastPreview.ok) throw new Error(state.lastPreview.message);
+        return autoPreview();
+      },
+      execute: async ({ expected, orchestrationId }) => {
+        if (state.busy) throw new Error('调控助手正在执行');
+        const p = state.preview;
+        if (!p || !p.targets.length) throw new Error('没有可执行的本页预览');
+        if (!orchestrationId || !expected || JSON.stringify(autoPreview()) !== JSON.stringify(expected)) throw new Error('本页预览、任务或参数已变化，请重新检查');
+        state.lastExec = null;
+        await executePage(false, orchestrationId);
+        if (!state.lastExec) throw new Error(state.phase || '执行本页未开始');
+        if (!state.lastExec.ok) throw new Error(state.lastExec.message);
+        return state.lastExec;
+      },
+      resume: async ({ action, orchestrationId }) => {
+        if (state.busy) throw new Error('调控助手正在执行');
+        const saved = checkpoint();
+        if (!orchestrationId || saved?.preview?.orchestrationId !== orchestrationId ||
+            saved.preview.params.action !== action || saved.pending) throw new Error('继续记录不属于总控本步，或存在未核实的提交');
+        state.lastExec = null;
+        await executePage(true, orchestrationId);
+        if (!state.lastExec) throw new Error(state.phase || '继续本轮未开始');
+        if (!state.lastExec.ok) throw new Error(state.lastExec.message);
+        return state.lastExec;
+      },
+      close: () => { state.open = false; render(); return true; }
+    });
   } catch (error) {
     host.style.cssText = 'position:fixed;right:0;top:50%;z-index:2147483646;max-width:320px;padding:12px;background:#fff0ee;color:#a32920;border:1px solid #f2b9b2;border-radius:10px 0 0 10px;font:12px/1.5 sans-serif;pointer-events:auto';
     const message = '调控助手启动失败：' + (error && error.message || String(error));

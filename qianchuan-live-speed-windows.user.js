@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         千川直播定时一键调速助手
 // @namespace    local.qianchuan.live-speed-scheduler
-// @version      1.2.11
-// @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-windows.user.js
-// @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-windows.user.js
+// @version      1.3.1
 // @description  当前直播计划定时调速；提交后容忍后台页面延迟，自动多次核对已建任务，禁止重复提交
 // @match        https://qianchuan.jinritemai.com/overall-prom*
 // @run-at       document-idle
+// @sandbox      DOM
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -771,7 +770,9 @@
     run.pending = null;
     run.lastTodayCents = scan.totalCents;
     run.nextAt = hit.createdAt + run.intervalMinutes * 60000;
-    if (state.stopAfterSubmit) {
+    if (run.firstOnly) {
+      stopRun('首轮任务 ' + hit.id + ' 已核对，后续由人工操作', 'complete');
+    } else if (state.stopAfterSubmit) {
       stopRun('当前提交已核对成功，按停止请求结束自动续投');
     } else if (scan.totalCents + run.budgetCents > run.capCents) {
       stopRun('当前计划今日已安排 ' + yuan(scan.totalCents) + ' 元，下一次将超过上限 ' + yuan(run.capCents) + ' 元', 'complete');
@@ -803,7 +804,9 @@
       createdAt: hit.createdAt, source: 'existing' });
     run.lastTodayCents = scan.totalCents;
     run.nextAt = hit.createdAt + run.intervalMinutes * 60000;
-    if (scan.totalCents + run.budgetCents > run.capCents) {
+    if (run.firstOnly) {
+      stopRun('已核对现有调控任务 ' + hit.id + '，无需重复创建首轮', 'complete');
+    } else if (scan.totalCents + run.budgetCents > run.capCents) {
       stopRun('已找到调控中任务 ' + hit.id + '；下一次将超过当日上限', 'complete');
     } else if (localDay(new Date(run.nextAt)) !== run.day) {
       stopRun('已找到调控中任务 ' + hit.id + '；下次调控时间已跨日', 'complete');
@@ -954,7 +957,7 @@
       render();
     }
   }
-  async function start() {
+  async function start(firstOnly = false, orchestrationId = '') {
     if (state.busy) return;
     try {
       const saved = GM_getValue(RUN_KEY, null);
@@ -974,6 +977,7 @@
       const run = {
         ...state.lock, ...form, owner: tabToken, day: localDay(), status: 'scheduled',
         startedAt: Date.now(), nextAt: Date.now(), confirmed: [], pending: null,
+        firstOnly: firstOnly === true, orchestrationId,
         lastTodayCents: 0, lastScanAt: 0, logs: [], reason: ''
       };
       state.run = run;
@@ -1165,7 +1169,9 @@
       run.pending = null;
       run.lastTodayCents = scan.totalCents;
       run.nextAt = hit.createdAt + run.intervalMinutes * 60000;
-      if (scan.totalCents + run.budgetCents > run.capCents) {
+      if (run.firstOnly) {
+        stopRun('首轮任务 ' + hit.id + ' 已核对，后续由人工操作', 'complete');
+      } else if (scan.totalCents + run.budgetCents > run.capCents) {
         stopRun('已核对任务 ' + hit.id + '；下一次将超过当日上限', 'complete');
       } else if (localDay(new Date(run.nextAt)) !== run.day) {
         stopRun('已核对任务 ' + hit.id + '；下次调控时间已跨日', 'complete');
@@ -1210,7 +1216,7 @@
       recoverSubmitting();
       return;
     }
-    if (run.status !== 'scheduled' || state.busy) return;
+    if (run.status !== 'scheduled' || state.busy || run.firstOnly) return;
     const saved = GM_getValue(RUN_KEY, null);
     const plan = GM_getValue(planRunKey(run), null);
     if (!saved || saved.startedAt !== run.startedAt || saved.owner !== tabToken || saved.status !== 'scheduled' ||
@@ -1249,7 +1255,7 @@
     const countdown = displayNext ? durationText(displayNext - Date.now()) : '—';
     const remainingCents = run ? Math.max(0, run.capCents - (run.lastTodayCents || 0)) : null;
     shadow.innerHTML = css + `<button id="launch" class="launcher" title="点击展开，拖动调整位置" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%">调速助手</button>
-      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.2.11 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
+      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.0 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="eyebrow">锁定当前直播计划</div><div class="title">${esc(lock?.planName || '尚未锁定')}</div><div class="muted">账户 ${esc(lock?.accountId || '—')} · 计划 ${esc(lock?.planId || '—')}</div>${!urlContextSafeDetail() ? `<label class="field">当前页在投计划<select id="plan-choice" ${state.busy || active ? 'disabled' : ''}><option value="">请选择计划</option>${lockedOptions}</select></label>` : '<div class="hint">当前位于直播计划详情页，可直接锁定该计划。</div>'}<div class="row"><button class="btn" id="lock" ${state.busy || active ? 'disabled' : ''}>锁定当前计划</button></div></div>
       <div class="card"><div class="eyebrow">一键调速参数</div><div class="hint">调控工具：一键调速 · 调控方式：一键起量 · 起量探索目标：直播间购买</div><div class="grid"><label class="field">单次调控总预算（元）<input id="budget" type="number" min="0.01" step="0.01" value="${esc(cfg.budget)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">调控时长（小时）<input id="hours" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.hours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">续投间隔（小时）<input id="interval" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.intervalHours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">该计划当日上限（元）<input id="cap" type="number" min="0.01" step="0.01" value="${esc(cfg.dailyCap)}" ${state.busy || active ? 'disabled' : ''}></label></div><div class="hint">上限计入当前计划今天调控列表中的全部一键调速任务，包括人工创建的任务。下一次提交会超出上限时结束本轮。</div></div>
       <div class="card"><div class="eyebrow">执行</div><div class="hint warn">每天首次启动直接按设定预算和时长创建，首轮计入当日上限。提交后核对新任务和今日预算，再按设定间隔续投。当天再次启动时先核对任务。</div><div class="row"><button class="btn primary" id="start" ${state.busy || active ? 'disabled' : ''}>启动定时调速</button><button class="btn stop" id="stop" ${run && (['scheduled', 'submitting'].includes(run.status) || (state.busy && run.takeoverCheckPending)) ? '' : 'disabled'}>停止</button></div><div class="row"><button class="btn" id="takeover" ${state.busy || state.reloading || !state.lock ? 'disabled' : ''}>本机接管并核对今日任务</button></div><div class="hint">按千川今日最新的一键起量任务恢复倒计时。接管本浏览器中同一计划的定时，其他电脑的脚本独立运行。</div>${run && run.status === 'needs_review' && !run.takeoverCheckPending ? '<div class="row"><button class="btn" id="reconcile">核对已提交任务并恢复定时（不重提）</button></div>' : ''}</div>
@@ -1269,8 +1275,8 @@
     launcher.onclick = () => { if (!moved) { state.open = true; render(); } };
     shadow.getElementById('minimize').onclick = () => { state.open = false; render(); };
     shadow.getElementById('lock').onclick = chooseLock;
-    shadow.getElementById('start').onclick = start;
-    shadow.getElementById('takeover').onclick = () => takeoverLocal();
+    shadow.getElementById('start').onclick = event => { if (event.isTrusted) void start(); };
+    shadow.getElementById('takeover').onclick = event => { if (event.isTrusted) void takeoverLocal(); };
     shadow.getElementById('stop').onclick = requestStop;
     const choice = shadow.getElementById('plan-choice');
     if (choice) choice.onchange = e => { state.selectedId = e.target.value; };
@@ -1279,7 +1285,7 @@
       if (input) input.onchange = e => { cfg[key] = e.target.value; saveCfg(); };
     }
     const rec = shadow.getElementById('reconcile');
-    if (rec) rec.onclick = reconcile;
+    if (rec) rec.onclick = event => { if (event.isTrusted) void reconcile(); };
     shadow.getElementById('copy').onclick = () => { if (state.report) GM_setClipboard(state.report); };
     if (oldBody) shadow.querySelector('.body').scrollTop = state.panelScroll;
   }
@@ -1325,6 +1331,79 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) timerTick(); });
   window.addEventListener('pageshow', e => {
     if (e.persisted) { state.open = false; render(); timerTick(); }
+  });
+  function installQcAuto(name, statusFn, commands) {
+    const channel = 'qc-orchestrator-v2';
+    const scope = String(performance.timeOrigin);
+    let controller = '';
+    let last = null;
+    const reply = () => {
+      if (!controller) return;
+      let status;
+      try { status = statusFn(); }
+      catch (error) { status = { statusError: error.message }; }
+      window.postMessage({ channel, scope, type: 'status', name, at: Date.now(), lastCmd: last, ...status }, controller);
+    };
+    window.addEventListener('tampermonkey:message', event => {
+      const message = event.data;
+      if (!message || message.channel !== channel || message.scope !== scope || message.name !== name ||
+          typeof event.source !== 'string' || !event.source.startsWith('tampermonkey:')) return;
+      if (message.type === 'discover') {
+        if (last?.state === 'running' && controller !== event.source) return;
+        controller = event.source;
+        reply();
+        return;
+      }
+      if (message.type !== 'command' || event.source !== controller || typeof message.id !== 'string' ||
+          last?.id === message.id || last?.state === 'running') return;
+      const command = Object.hasOwn(commands, message.cmd) ? commands[message.cmd] : null;
+      last = { id: message.id, cmd: message.cmd, state: 'running' };
+      reply();
+      void (async () => {
+        try {
+          if (!command) throw new Error('未知指令：' + message.cmd);
+          const result = await command(message.args || {});
+          last = { ...last, state: 'done', result: result ?? null };
+        } catch (error) {
+          last = { ...last, state: 'error', error: error.message || String(error) };
+        }
+        reply();
+      })();
+    });
+    setInterval(reply, 700);
+  }
+
+  function autoRunSummary(r) {
+    return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
+      planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
+      confirmed: (r.confirmed || []).length, orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
+      reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
+  }
+  installQcAuto('speed', () => ({
+    busy: state.busy, reloading: state.reloading, open: state.open, phase: state.phase,
+    lock: state.lock, today: localDay(), run: autoRunSummary(state.run)
+  }), {
+    lock: ({ accountId, planId }) => {
+      state.open = true;
+      render();
+      if (urlContext().accountId !== accountId) throw new Error('调速助手账户不一致');
+      if (activeRun(state.run)) throw new Error('已有未结束的一键调速轮次');
+      state.lock = null;
+      if (state.busy) throw new Error('调速助手正在执行，不能锁定');
+      if (planId) state.selectedId = String(planId);
+      chooseLock();
+      if (!state.lock || (planId && state.lock.planId !== String(planId))) throw new Error(state.phase || '锁定失败');
+      return { lock: state.lock };
+    },
+    startFirst: async ({ accountId, planId, orchestrationId }) => {
+      if (state.busy || activeRun(state.run)) throw new Error('调速助手有运行中的轮次');
+      if (!orchestrationId || state.lock?.accountId !== accountId || state.lock?.planId !== planId) throw new Error('调速账户、计划或运行标识不一致');
+      await start(true, orchestrationId);
+      if (state.run?.orchestrationId !== orchestrationId) throw new Error(state.phase);
+      return { phase: state.phase, run: autoRunSummary(state.run) };
+    },
+    inspect: () => readCfg(),
+    close: () => { state.open = false; render(); return true; }
   });
   } catch (error) {
     host.style.cssText = 'position:fixed;right:0;top:50%;z-index:2147483646;max-width:300px;padding:12px;background:#fff0ee;color:#a32920;border:1px solid #f2b9b2;border-radius:10px 0 0 10px;font:12px/1.5 sans-serif;pointer-events:auto';

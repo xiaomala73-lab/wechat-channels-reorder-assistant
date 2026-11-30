@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.1
+// @version      0.2.2
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -31,7 +31,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.1';
+  const VERSION = '0.2.2';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -2816,6 +2816,7 @@
       var MIN_BUDGET = 100;
       var MAX_BUDGET = 500;
       var MAX_HOURS = 24;
+      const LIVE_PLAN_ROI_DEFAULTS = Object.freeze({ '1837421927864619': 1, '1832698106712151': 2 });
       var SOURCE_LABEL = '自选投放素材';
       var FILTER_LABEL = '自选投放';
       var SUCCESS_RE = /操作成功|创建成功|提交成功/;
@@ -3126,7 +3127,9 @@
             state.config.budget = 100;
             state.config.hours = 24;
             Object.assign(state.config, chasePlanDefaults(current.planId));
-            state.config.roiThreshold = current.planKind === 'live' ? 2 : 1;
+            state.config.roiThreshold = current.planKind === 'live'
+              ? (LIVE_PLAN_ROI_DEFAULTS[current.planId] ?? 2)
+              : 1;
             state.config.roiStrategy = 'strict';
             state.config.startDate = '';
             state.config.endDate = '';
@@ -5735,7 +5738,7 @@
           '</style>',
           '<button class="launcher" id="launch" title="点击展开，拖动可调整位置" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', ';top:', esc(state.launcherTop), '%">追投助手</button>',
           '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-          '<div class="head"><strong>千川素材追投助手 v0.5.0</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
+          '<div class="head"><strong>千川素材追投助手 v0.5.2</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
           '<div class="body">',
           '<div class="card"><div class="muted">锁定账户 / ', cfg.planKind === 'live' ? '推直播间计划' : '商品自选计划', '</div>',
           '<strong>', esc(cfg.accountName || '尚未锁定'), '</strong><br>',

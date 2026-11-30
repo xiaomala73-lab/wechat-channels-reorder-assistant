@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Qianchuan Material Chase Assistant (Android)
 // @namespace    local.qianchuan.chase
-// @version      0.4.45
+// @version      0.4.46
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js
 // @description  Android old/new material status headers; product/live eligibility, semantic tables and pagination compatibility.
@@ -28,6 +28,7 @@
   var MIN_BUDGET = 100;
   var MAX_BUDGET = 500;
   var MAX_HOURS = 24;
+  const LIVE_PLAN_ROI_DEFAULTS = Object.freeze({ '1837421927864619': 1, '1832698106712151': 2 });
   var SOURCE_LABEL = '\u81EA\u9009\u6295\u653E\u7D20\u6750';
   var FILTER_LABEL = '\u81EA\u9009\u6295\u653E';
   var SUCCESS_RE = /\u64CD\u4F5C\u6210\u529F|\u521B\u5EFA\u6210\u529F|\u63D0\u4EA4\u6210\u529F/;
@@ -355,7 +356,9 @@
         state.config.budget = 100;
         state.config.hours = 24;
         Object.assign(state.config, chasePlanDefaults(current.planId));
-        state.config.roiThreshold = current.planKind === 'live' ? 2 : 1;
+        state.config.roiThreshold = current.planKind === 'live'
+          ? (LIVE_PLAN_ROI_DEFAULTS[current.planId] ?? 2)
+          : 1;
         state.config.roiStrategy = 'strict';
         state.config.startDate = '';
         state.config.endDate = '';
@@ -3245,7 +3248,7 @@ function createAndroidLauncherPosition(shadow, storageKey, slot) {
       '</style>',
       '<button class="launcher" id="launch" title="\u70B9\u51FB\u5C55\u5F00\uFF0C\u62D6\u52A8\u53EF\u8C03\u6574\u4F4D\u7F6E" aria-label="\u5C55\u5F00\u5343\u5DDD\u8FFD\u6295\u52A9\u624B" style="display:', state.open === false ? 'block' : 'none', ';top:', esc(state.launcherTop), '%">\u8FFD\u6295\u52A9\u624B</button>',
       '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-      '<div class="head"><strong>\u5343\u5DDD\u7D20\u6750\u8FFD\u6295\u52A9\u624B v0.4.45</strong><button id="close" title="\u6700\u5C0F\u5316" aria-label="\u6700\u5C0F\u5316\u52A9\u624B">\u2212</button></div>',
+      '<div class="head"><strong>\u5343\u5DDD\u7D20\u6750\u8FFD\u6295\u52A9\u624B v0.4.46</strong><button id="close" title="\u6700\u5C0F\u5316" aria-label="\u6700\u5C0F\u5316\u52A9\u624B">\u2212</button></div>',
       '<div class="body">',
       '<div class="card"><div class="muted">\u9501\u5B9A\u8D26\u6237 / ', cfg.planKind === 'live' ? '\u63A8\u76F4\u64AD\u95F4\u8BA1\u5212' : '\u5546\u54C1\u81EA\u9009\u8BA1\u5212', '</div>',
       '<strong>', esc(cfg.accountName || '\u5C1A\u672A\u9501\u5B9A'), '</strong><br>',

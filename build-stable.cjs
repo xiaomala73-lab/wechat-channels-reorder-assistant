@@ -3,11 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.2';
+const version = '0.2.3';
 const scripts = [
-  ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary'],
-  ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview'],
-  ['chase', 'qianchuan-chase-windows', '0.5.2', 'autoRunSummary'],
+  ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
+  ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
+  ['chase', 'qianchuan-chase-windows', '0.5.2', 'autoRunSummary', 'qc-chase-helper-root'],
 ];
 
 function source(directory, stem, currentVersion) {
@@ -76,7 +76,159 @@ function mountWithPrivateStorage(name, init) {
   init(get, set, session);
 }
 
-function packageHelper(directory, [name, stem, currentVersion, nextFunction]) {
+function standaloneBusy(name) {
+  const root = document.getElementById(HELPERS[name].root);
+  const stop = root?.shadowRoot?.getElementById('stop');
+  return !!stop && !stop.disabled;
+}
+
+function standaloneSpeedSubmitting() {
+  const root = document.getElementById(HELPERS.speed.root);
+  const takeover = root?.shadowRoot?.getElementById('takeover');
+  return standaloneBusy('speed') && !!takeover?.disabled;
+}
+
+function installStandaloneGuard() {
+  if (location.origin !== QC) return null;
+  const roots = Object.values(HELPERS).map(helper => helper.root);
+  const controls = new Set(['start', 'batch-start', 'execute', 'preview', 'resume', 'recheck', 'takeover', 'reconcile']);
+  document.addEventListener('click', event => {
+    const path = event.composedPath();
+    if (!path.some(node => roots.includes(node.id) || roots.some(id => node.id === id + '-bundled')) ||
+        !path.some(node => controls.has(node.id))) return;
+    const run = loadRun();
+    if (run?.status !== 'running' || (run.steps[run.idx]?.accountId || run.accountId) !== urlAccount()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    alert('总控正在处理当前账户。总控完成或暂停后，可以单独执行助手。');
+  }, true);
+  if (typeof BroadcastChannel !== 'function') return null;
+  const channel = new BroadcastChannel('qc-orchestrator-standalone-status');
+  const reports = new Map();
+  channel.addEventListener('message', ({ data }) => {
+    if (!data || data.accountId !== urlAccount() || typeof data.id !== 'string') return;
+    if (data.request === true) {
+      const busy = ['governor', 'chase'].filter(standaloneBusy);
+      if (standaloneSpeedSubmitting()) busy.push('speed');
+      if (busy.length) channel.postMessage({ id: data.id, accountId: data.accountId, busy });
+    } else if (Array.isArray(data.busy) && reports.has(data.id)) {
+      for (const name of data.busy) {
+        if (Object.hasOwn(HELPERS, name)) reports.get(data.id).add(name);
+      }
+    }
+  });
+  return async accountId => {
+    const id = crypto.randomUUID(), busy = new Set();
+    reports.set(id, busy);
+    try {
+      channel.postMessage({ id, accountId, request: true });
+      await sleep(400);
+      return [...busy];
+    } finally { reports.delete(id); }
+  };
+}
+
+async function standalonePreflight(step) {
+  const run = checkStop();
+  const accountId = step.accountId || run.accountId;
+  if (urlAccount() !== accountId) return true;
+  const active = ['governor', 'chase'].filter(standaloneBusy);
+  const peerActive = readPeerActivity ? await readPeerActivity(accountId) : [];
+  active.push(...peerActive.filter(name => name !== 'speed' || step.kind === 'speed'));
+  checkStop();
+  if (active.length) {
+    throw new Error('当前账户的独立' + [...new Set(active)].map(name => HELPERS[name].label).join('、') +
+      '正在执行。等本轮结束后，点击「检查并继续」。');
+  }
+  if (!standaloneBusy('speed')) return true;
+  if (step.sub || run.handoff) {
+    throw new Error('当前标签页的独立调速助手正在执行。处理完当前轮次后，点击「检查并继续」。');
+  }
+  const token = crypto.randomUUID();
+  const url = new URL(qcPlanUrl(accountId, 2));
+  url.searchParams.set('qcOrchTab', token);
+  const owner = run.tab;
+  run.tab = '';
+  run.handoff = { token, from: TAB };
+  run.claimUntil = Date.now() + 3 * 60000;
+  run.phase = '独立调速助手保留在当前页，总控在新标签页继续';
+  runLog(run, run.phase);
+  saveRun(run);
+  try { GM_openInTab(url.href, { active: true, insert: true, setParent: false }); }
+  catch (error) {
+    run.tab = owner;
+    delete run.handoff;
+    saveRun(run);
+    throw error;
+  }
+  return false;
+}
+
+function belongsToHandoff(run) {
+  return !run.handoff || (run.handoff.from !== TAB &&
+    new URL(location.href).searchParams.get('qcOrchTab') === run.handoff.token);
+}
+
+async function findActiveSpeedTask() {
+  for (const [day, label] of [[localDay(), '今天'], [localDay(new Date(Date.now() - 86400000)), '昨天']]) {
+    const scan = await scanToday(day, label);
+    const active = scan.items.find(item => /^调控中(?:\s|$)/.test(item.state) &&
+      item.mode === '一键起量' && item.goal === '直播间购买');
+    if (active) return active;
+  }
+  return null;
+}
+
+function adaptSpeedHelper(text) {
+  text = replaceOnce(text, 'async function applyTodayFilter(drawer) {\n    const today = localDay(), selected = taskDateRange(drawer);',
+    "async function applyTodayFilter(drawer, today = localDay(), shortcutLabel = '今天') {\n    const selected = taskDateRange(drawer);");
+  text = replaceOnce(text, ".filter(x => text(x) === '今天'), '日期选择器“今天”快捷项');",
+    ".filter(x => text(x) === shortcutLabel), '日期选择器“' + shortcutLabel + '”快捷项');");
+  for (const label of ['今天快捷项', '选择今天的任务开始时间', '任务开始时间设为今天',
+    '应用今天的任务日期筛选', '今天的调控任务数据加载', '今天的调控任务列表刷新']) {
+    const [before, after] = label.split('今天');
+    const parts = [before && "'" + before + "'", 'shortcutLabel', after && "'" + after + "'"].filter(Boolean);
+    text = replaceOnce(text, "'" + label + "'", parts.join(' + '));
+  }
+  text = replaceOnce(text, 'async function scanToday() {\n    const drawer = await openTasks();\n    await applyTodayFilter(drawer);',
+    "async function scanToday(day = localDay(), shortcutLabel = '今天') {\n    const drawer = await openTasks();\n    await applyTodayFilter(drawer, day, shortcutLabel);");
+  text = replaceOnce(text, 'const today = localDay(), items = [], ids = new Set();',
+    'const today = day, items = [], ids = new Set();');
+  for (const budget of ['0', 'totalCents']) {
+    text = replaceOnce(text, 'if (state.run) { state.run.lastTodayCents = ' + budget + ';',
+      "if (state.run && shortcutLabel === '今天') { state.run.lastTodayCents = " + budget + ';');
+  }
+  const scanStart = text.indexOf('  async function scanToday(');
+  const scanEnd = text.indexOf('  function setInput(', scanStart);
+  const scanBody = text.slice(scanStart, scanEnd);
+  if (scanStart < 0 || scanEnd <= scanStart || scanBody.split('await closeTasks();').length !== 3) {
+    throw new Error('Unexpected speed scan cleanup');
+  }
+  text = text.slice(0, scanStart) + scanBody.replace(/^([ \t]*)await closeTasks\(\);/gm,
+    "$1if (shortcutLabel !== '今天') await applyTodayFilter(drawer);\n$1await closeTasks();") + text.slice(scanEnd);
+  text = replaceOnce(text, "'按今天筛选后仍出现其他创建日期的任务，无法确认当日预算'",
+    "'按' + shortcutLabel + '筛选后仍出现其他创建日期的任务，无法核对任务列表'");
+  const scan = findActiveSpeedTask.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceOnce(text, '  async function submitOnce(directFirst = false) {', scan + '\n\n  async function submitOnce(directFirst = false) {');
+  text = replaceOnce(text, '    const firstKey = firstSubmitKey(run);',
+    "    if (run.firstOnly) {\n" +
+    "      const existing = await findActiveSpeedTask();\n" +
+    "      if (existing) {\n" +
+    "        run.confirmed.push({ id: existing.id, source: 'existing' });\n" +
+    "        stopRun('已有在投一键调速任务 ' + existing.id + '，跳过调速首轮', 'complete');\n" +
+    "        return;\n" +
+    "      }\n" +
+    "    }\n" +
+    '    const firstKey = firstSubmitKey(run);');
+  text = replaceOnce(text, 'confirmed: (r.confirmed || []).length, orchestrationId:',
+    "confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '', orchestrationId:");
+  text = replaceOnce(text, '    inspect: () => readCfg(),',
+    "    inspectActive: async () => ({ taskId: (await findActiveSpeedTask())?.id || '' }),\n" +
+    '    inspect: () => readCfg(),');
+  return text;
+}
+
+function packageHelper(directory, [name, stem, currentVersion, nextFunction, root]) {
   let text = source(directory, stem, currentVersion);
   if (!text.includes('// @version      ' + currentVersion)) throw new Error('Unexpected helper version: ' + stem);
   const start = text.indexOf('(function () {');
@@ -85,6 +237,11 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction]) {
   const indent = name === 'governor' ? '    ' : '  ';
   text = replaceRange(text, indent + 'function installQcAuto(', indent + 'function ' + nextFunction + '(', '');
   text = replaceOnce(text, "installQcAuto('" + name + "',", "helperRegistry.register('" + name + "',");
+  const rootLiteral = "'" + root + "'";
+  const replacements = text.split(rootLiteral).length - 1;
+  if (replacements !== (name === 'chase' ? 2 : 1)) throw new Error('Unexpected root id references: ' + stem);
+  text = text.replaceAll(rootLiteral, "'" + root + "-bundled'");
+  if (name === 'speed') text = adaptSpeedHelper(text);
   return "    mountWithPrivateStorage('" + name + "', function (GM_getValue, GM_setValue, sessionStorage) {" +
     text.split('\n').map((line, i) => i && line ? '    ' + line : line).join('\n') + '    });';
 }
@@ -104,17 +261,23 @@ function build(directory) {
   text = replaceRange(text, '  const helperStates = new Map();', '  const MUTATING_COMMANDS', [
     createHelperRegistry,
     mountWithPrivateStorage,
+    standaloneBusy,
+    standaloneSpeedSubmitting,
+    installStandaloneGuard,
+    standalonePreflight,
+    belongsToHandoff,
   ].map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : line).join('\n')).join('\n\n') + '\n\n' +
     '  const helperRegistry = createHelperRegistry();\n\n' +
+    '  const readPeerActivity = installStandaloneGuard();\n\n' +
     '  function mountHelpers() {\n' +
     '    if (helperRegistry.size()) return;\n' +
     '    if (location.pathname !== \'/overall-prom\' && location.pathname !== \'/overall-prom/detail\') {\n' +
     "      throw new Error('请先打开乘方计划列表或详情页');\n" +
     '    }\n' +
-    '    const installed = Object.values(HELPERS).filter(helper => document.getElementById(helper.root));\n' +
-    '    if (installed.length) {\n' +
-    "      throw new Error('检测到单独启用的' + installed.map(helper => helper.label).join('、') + '。请停用这三个独立助手，刷新原标签页后继续。');\n" +
-    '    }\n' +
+    '    const style = document.createElement(\'style\');\n' +
+    "    style.id = 'qc-bundled-visibility';\n" +
+    "    style.textContent = Object.values(HELPERS).map(({root}) => 'html:has(#' + root + ') #' + root + '-bundled{display:none!important}').join('\\n');\n" +
+    '    document.documentElement.appendChild(style);\n' +
     scripts.map(helper => packageHelper(directory, helper)).join('\n\n') + '\n' +
     '  }\n\n' +
     '  function helperStatus(name) {\n' +
@@ -136,6 +299,27 @@ function build(directory) {
   text = replaceOnce(text, '    const { id, source } = sendCommand(name, cmd, args, checkpoint);',
     '    const id = sendCommand(name, cmd, args, checkpoint);');
   text = replaceOnce(text, 'st && helperStates.get(name)?.source === source && st.lastCmd?.id === id', 'st?.lastCmd?.id === id');
+  text = replaceOnce(text, '          const result = await STEPS[step.kind](step);',
+    '          if (!await standalonePreflight(step)) break;\n          const result = await STEPS[step.kind](step);');
+  text = replaceOnce(text, '        if (takeOver && run.tab !== TAB) {',
+    '        if (takeOver && run.tab !== TAB) {\n          if (!belongsToHandoff(run)) return;');
+  text = replaceOnce(text, "          run.tab = TAB;\n          runLog(run, '在当前千川标签页接管流程');",
+    "          run.tab = TAB;\n          delete run.handoff;\n          runLog(run, '在当前千川标签页接管流程');");
+  text = replaceOnce(text, 'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === run.accountId && TAB) {',
+    'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) && TAB && belongsToHandoff(run)) {');
+  text = replaceOnce(text, "        const { result } = await helperCall('speed', 'inspect', {}, 10000);",
+    "        const { result: active } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);\n" +
+    "        if (active.taskId) {\n" +
+    "          await closeHelper('speed');\n" +
+    "          return { skipped: true, note: '已有在投一键调速任务 ' + active.taskId + '，跳过调速首轮' };\n" +
+    "        }\n" +
+    "        const { result } = await helperCall('speed', 'inspect', {}, 10000);");
+  text = replaceOnce(text, "return { note: r.reason || '首轮已核对' };",
+    "return { skipped: !!r.existingTaskId, note: r.reason || '首轮已核对' };");
+  text = replaceOnce(text, "          cur.status = 'done';",
+    "          cur.status = result?.skipped ? 'skipped' : 'done';");
+  text = replaceOnce(text, "          runLog(run, '完成：' + cur.title",
+    "          runLog(run, (result?.skipped ? '跳过：' : '完成：') + cur.title");
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }

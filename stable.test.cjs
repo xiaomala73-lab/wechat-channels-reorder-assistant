@@ -9,10 +9,15 @@ const { randomUUID } = require('node:crypto');
 const { build } = require('./build-stable.cjs');
 
 const script = build(__dirname);
-const mockScript = script.replace(/\}\)\(\);\s*$/, '\n  globalThis.testApi = { mountHelpers, waitHelper, sendCommand, loadRun, saveRun, newRun, TAB };\n})();\n');
+const mockScript = script.replace(/\}\)\(\);\s*$/,
+  '\n  globalThis.testApi = { waitHelper, sendCommand, loadRun, saveRun, newRun, standalonePreflight, belongsToHandoff, TAB };\n})();\n');
 
 function runPage(url, existing = []) {
-  const nodes = new Map(existing.map(id => [id, { id }]));
+  const nodes = new Map(existing.map(({ id, busy = false }) => [id, {
+    id,
+    shadowRoot: { getElementById: key => key === 'stop' ? { disabled: !busy } : null },
+  }]));
+  const listeners = new Map();
   const session = new Map();
   const db = new Map();
   const opened = [];
@@ -43,7 +48,7 @@ function runPage(url, existing = []) {
       documentElement: root,
       querySelector: none,
       querySelectorAll: empty,
-      addEventListener: ignored,
+      addEventListener: (name, listener) => listeners.set(name, listener),
       getElementById: id => nodes.get(id),
       createElement: () => ({
         style: {},
@@ -71,14 +76,14 @@ function runPage(url, existing = []) {
   });
   context.window.top = context.window.self = context.window;
   vm.runInContext(mockScript, context);
-  return { ...context.testApi, nodes, session, db, opened, alerts, errors };
+  return { ...context.testApi, nodes, session, db, opened, alerts, errors, listeners };
 }
 
 test('the stable package matches its source build and contains a single userscript header', () => {
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.2$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.3$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -107,7 +112,7 @@ test('on a Qianchuan fixture, all helpers load privately and dry runs reject wri
     assert.equal(status.busy, false, name);
   }
   assert.deepEqual(page.errors, []);
-  assert.equal(page.nodes.size, 4);
+  assert.equal(page.nodes.size, 5);
   assert.ok([...page.session.keys()].some(key => key.startsWith('qc-stable-helper:speed:')));
   assert.ok([...page.session.keys()].some(key => key.startsWith('qc-stable-helper:governor:')));
   for (const [name, action] of [['speed', 'startFirst'], ['governor', 'execute'], ['chase', 'start'], ['chase', 'resume']]) {
@@ -121,11 +126,119 @@ test('on a Qianchuan fixture, all helpers load privately and dry runs reject wri
   assert.equal(status.open, false);
 });
 
-test('a standalone helper blocks combined initialization before the bundle can act', async () => {
+test('all three standalone assistants can coexist and manual actions resume after the total stops', async () => {
+  const ids = ['qc-chase-helper-root', 'qc-task-governor-root', 'qc-live-speed-scheduler-root'];
   const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939',
-    ['qc-chase-helper-root']);
-  page.saveRun(page.newRun(1, page.TAB, true));
-  await assert.rejects(page.waitHelper('speed'), /检测到单独启用的追投助手/);
-  assert.equal(page.nodes.size, 2);
-  assert.equal(page.opened.length, 0);
+    ids.map(id => ({ id })));
+  const run = page.newRun(1, page.TAB, true);
+  page.saveRun(run);
+  assert.equal(await page.standalonePreflight(run.steps[1]), true);
+  assert.ok(await page.waitHelper('speed'));
+  for (const id of ids) {
+    assert.ok(page.nodes.has(id));
+    assert.ok(page.nodes.has(id + '-bundled'));
+    assert.match(page.nodes.get('qc-bundled-visibility').textContent, new RegExp(id + '-bundled'));
+  }
+  function click(button) {
+    let blocked = false;
+    page.listeners.get('click')({
+      composedPath: () => [{ id: button }, page.nodes.get('qc-chase-helper-root')],
+      preventDefault: () => { blocked = true; },
+      stopImmediatePropagation() {},
+    });
+    return blocked;
+  }
+  assert.equal(click('launch'), false);
+  assert.equal(click('start'), true);
+  assert.equal(click('stop'), false);
+  page.saveRun({ ...run, status: 'error' });
+  assert.equal(click('start'), false);
+});
+
+test('an already running manual assistant blocks overlap only while it is busy', async () => {
+  const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939',
+    [{ id: 'qc-chase-helper-root', busy: true }]);
+  const run = page.newRun(1, page.TAB, true);
+  page.saveRun(run);
+  await assert.rejects(page.standalonePreflight(run.steps[1]), /独立追投助手正在执行/);
+  assert.ok(page.nodes.has('qc-chase-helper-root'));
+});
+
+test('a standalone speed scheduler keeps its original tab when the total continues', async () => {
+  const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939',
+    [{ id: 'qc-live-speed-scheduler-root', busy: true }]);
+  const run = page.newRun(1, page.TAB, true);
+  page.saveRun(run);
+  assert.equal(await page.standalonePreflight(run.steps[1]), false);
+  assert.equal(page.opened.length, 1);
+  const handoff = page.loadRun();
+  assert.equal(handoff.tab, '');
+  assert.equal(handoff.idx, 1);
+  assert.equal(handoff.handoff.from, page.TAB);
+  assert.equal(page.belongsToHandoff(handoff), false);
+  const next = runPage(page.opened[0]);
+  assert.equal(next.belongsToHandoff(handoff), true);
+  const unrelated = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939');
+  assert.equal(unrelated.belongsToHandoff(handoff), false);
+});
+
+test('formal first-round submission skips an active speed task from yesterday before creating anything', async () => {
+  const start = script.indexOf('async function findActiveSpeedTask()');
+  const end = script.indexOf('async function refreshBeforeNextRound(', start);
+  assert.ok(start >= 0 && end > start);
+  const scans = [];
+  const run = { status: 'scheduled', firstOnly: true, confirmed: [], day: '2026-11-30' };
+  const context = {
+    state: { run },
+    Date: class extends Date { static now() { return new Date('2026-11-30T14:00:00Z').valueOf(); } },
+    localDay: (date = new Date('2026-11-30T14:00:00Z')) => date.toISOString().slice(0, 10),
+    assertIdentity() {},
+    stopRun: (reason, status) => { run.reason = reason; run.status = status; },
+    firstSubmitKey: () => assert.fail('must skip before preparing a new task'),
+    scanToday: async (day, label) => {
+      scans.push([day, label]);
+      return { items: label === '今天' ? [{ state: '调控结束', mode: '一键起量', goal: '直播间购买' }] :
+        [{ id: 'e1', state: '调控中', mode: '一键起量', goal: '直播间购买' }] };
+    },
+  };
+  const submit = vm.runInNewContext(script.slice(start, end) + '\nsubmitOnce;', context);
+  await submit(true);
+  assert.deepEqual(scans, [['2026-11-30', '今天'], ['2026-11-29', '昨天']]);
+  assert.equal(run.status, 'complete');
+  assert.equal(run.confirmed[0].id, 'e1');
+  assert.match(run.reason, /跳过调速首轮/);
+});
+
+test('a matching active speed task in dry run is marked skipped and the next step runs', async () => {
+  const from = script.indexOf('  const STEPS = {');
+  const to = script.indexOf('  async function openChasePage(', from);
+  const loopFrom = script.indexOf('  let looping = false;');
+  const loopTo = script.indexOf('  function claimRunIfMine()', loopFrom);
+  assert.ok(from >= 0 && to > from && loopFrom >= 0 && loopTo > loopFrom);
+  const speed = { kind: 'speed', title: 'speed', status: 'pending', accountId: 'a', planId: 'p' };
+  const next = { kind: 'gov', title: 'next', status: 'pending', accountId: 'a', planId: 'p' };
+  const run = { id: 'r', tab: 'tab', idx: 0, status: 'running', steps: [speed, next] };
+  const commands = [];
+  const context = {
+    QC: 'fixture', location: { origin: 'fixture' }, TAB: 'tab', currentExecution: null,
+    loadRun: () => run, saveRun() {}, checkStop: () => run, operationContext: step => step,
+    runLog() {}, render() {}, setInterval() {}, clearInterval() {},
+    async waitPageSettled() {}, async standalonePreflight() { return true; },
+    async ensureLiveList() {}, async clearPopups() {}, async closeHelper() {},
+    waitHelper: async () => ({}), isDry: () => true,
+    helperCall: async (_name, command) => {
+      commands.push(command);
+      if (command === 'inspectActive') return { result: { taskId: '123456789' } };
+      assert.equal(command, 'lock');
+      return {};
+    },
+  };
+  const runFlow = vm.runInNewContext(script.slice(from, to) + script.slice(loopFrom, loopTo) + '\n' +
+    "STEPS.gov = async () => ({ note: 'next step reached' });\nmainLoop;", context);
+  await runFlow(false, true);
+  assert.deepEqual(commands, ['lock', 'inspectActive']);
+  assert.equal(speed.status, 'skipped');
+  assert.match(speed.note, /123456789/);
+  assert.equal(next.note, 'next step reached');
+  assert.equal(run.status, 'done');
 });

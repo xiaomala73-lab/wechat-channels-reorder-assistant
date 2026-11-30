@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.2
+// @version      0.2.3
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -31,7 +31,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.2';
+  const VERSION = '0.2.3';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -472,21 +472,116 @@
     init(get, set, session);
   }
 
+  function standaloneBusy(name) {
+    const root = document.getElementById(HELPERS[name].root);
+    const stop = root?.shadowRoot?.getElementById('stop');
+    return !!stop && !stop.disabled;
+  }
+
+  function standaloneSpeedSubmitting() {
+    const root = document.getElementById(HELPERS.speed.root);
+    const takeover = root?.shadowRoot?.getElementById('takeover');
+    return standaloneBusy('speed') && !!takeover?.disabled;
+  }
+
+  function installStandaloneGuard() {
+    if (location.origin !== QC) return null;
+    const roots = Object.values(HELPERS).map(helper => helper.root);
+    const controls = new Set(['start', 'batch-start', 'execute', 'preview', 'resume', 'recheck', 'takeover', 'reconcile']);
+    document.addEventListener('click', event => {
+      const path = event.composedPath();
+      if (!path.some(node => roots.includes(node.id) || roots.some(id => node.id === id + '-bundled')) ||
+          !path.some(node => controls.has(node.id))) return;
+      const run = loadRun();
+      if (run?.status !== 'running' || (run.steps[run.idx]?.accountId || run.accountId) !== urlAccount()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      alert('总控正在处理当前账户。总控完成或暂停后，可以单独执行助手。');
+    }, true);
+    if (typeof BroadcastChannel !== 'function') return null;
+    const channel = new BroadcastChannel('qc-orchestrator-standalone-status');
+    const reports = new Map();
+    channel.addEventListener('message', ({ data }) => {
+      if (!data || data.accountId !== urlAccount() || typeof data.id !== 'string') return;
+      if (data.request === true) {
+        const busy = ['governor', 'chase'].filter(standaloneBusy);
+        if (standaloneSpeedSubmitting()) busy.push('speed');
+        if (busy.length) channel.postMessage({ id: data.id, accountId: data.accountId, busy });
+      } else if (Array.isArray(data.busy) && reports.has(data.id)) {
+        for (const name of data.busy) {
+          if (Object.hasOwn(HELPERS, name)) reports.get(data.id).add(name);
+        }
+      }
+    });
+    return async accountId => {
+      const id = crypto.randomUUID(), busy = new Set();
+      reports.set(id, busy);
+      try {
+        channel.postMessage({ id, accountId, request: true });
+        await sleep(400);
+        return [...busy];
+      } finally { reports.delete(id); }
+    };
+  }
+
+  async function standalonePreflight(step) {
+    const run = checkStop();
+    const accountId = step.accountId || run.accountId;
+    if (urlAccount() !== accountId) return true;
+    const active = ['governor', 'chase'].filter(standaloneBusy);
+    const peerActive = readPeerActivity ? await readPeerActivity(accountId) : [];
+    active.push(...peerActive.filter(name => name !== 'speed' || step.kind === 'speed'));
+    checkStop();
+    if (active.length) {
+      throw new Error('当前账户的独立' + [...new Set(active)].map(name => HELPERS[name].label).join('、') +
+        '正在执行。等本轮结束后，点击「检查并继续」。');
+    }
+    if (!standaloneBusy('speed')) return true;
+    if (step.sub || run.handoff) {
+      throw new Error('当前标签页的独立调速助手正在执行。处理完当前轮次后，点击「检查并继续」。');
+    }
+    const token = crypto.randomUUID();
+    const url = new URL(qcPlanUrl(accountId, 2));
+    url.searchParams.set('qcOrchTab', token);
+    const owner = run.tab;
+    run.tab = '';
+    run.handoff = { token, from: TAB };
+    run.claimUntil = Date.now() + 3 * 60000;
+    run.phase = '独立调速助手保留在当前页，总控在新标签页继续';
+    runLog(run, run.phase);
+    saveRun(run);
+    try { GM_openInTab(url.href, { active: true, insert: true, setParent: false }); }
+    catch (error) {
+      run.tab = owner;
+      delete run.handoff;
+      saveRun(run);
+      throw error;
+    }
+    return false;
+  }
+
+  function belongsToHandoff(run) {
+    return !run.handoff || (run.handoff.from !== TAB &&
+      new URL(location.href).searchParams.get('qcOrchTab') === run.handoff.token);
+  }
+
   const helperRegistry = createHelperRegistry();
+
+  const readPeerActivity = installStandaloneGuard();
 
   function mountHelpers() {
     if (helperRegistry.size()) return;
     if (location.pathname !== '/overall-prom' && location.pathname !== '/overall-prom/detail') {
       throw new Error('请先打开乘方计划列表或详情页');
     }
-    const installed = Object.values(HELPERS).filter(helper => document.getElementById(helper.root));
-    if (installed.length) {
-      throw new Error('检测到单独启用的' + installed.map(helper => helper.label).join('、') + '。请停用这三个独立助手，刷新原标签页后继续。');
-    }
+    const style = document.createElement('style');
+    style.id = 'qc-bundled-visibility';
+    style.textContent = Object.values(HELPERS).map(({root}) => 'html:has(#' + root + ') #' + root + '-bundled{display:none!important}').join('\n');
+    document.documentElement.appendChild(style);
     mountWithPrivateStorage('speed', function (GM_getValue, GM_setValue, sessionStorage) {
       'use strict';
 
-      const ROOT = 'qc-live-speed-scheduler-root';
+      const ROOT = 'qc-live-speed-scheduler-root-bundled';
       if (window.top !== window.self || document.getElementById(ROOT)) return;
       const host = document.createElement('div');
       host.id = ROOT;
@@ -889,15 +984,15 @@
           end: range.querySelector('input[placeholder="结束日期"]')?.value || ''
         };
       }
-      async function applyTodayFilter(drawer) {
-        const today = localDay(), selected = taskDateRange(drawer);
+      async function applyTodayFilter(drawer, today = localDay(), shortcutLabel = '今天') {
+        const selected = taskDateRange(drawer);
         if (selected?.start === today && selected.end === today) {
           await wait(() => {
             try { const table = taskTable(drawer); return taskListReady(drawer) &&
               taskRows(table.data).every(x => x.day === today); }
             catch (_) { return false; }
           },
-            '今天的调控任务数据加载', 20000);
+            shortcutLabel + '的调控任务数据加载', 20000);
           return;
         }
         let range;
@@ -926,17 +1021,17 @@
         const shortcut = await wait(() => {
           try {
             return one(Array.from(document.querySelectorAll('.main-vmok-plugin-oc-range-picker-shortcut-item'))
-              .filter(x => text(x) === '今天'), '日期选择器“今天”快捷项');
+              .filter(x => text(x) === shortcutLabel), '日期选择器“' + shortcutLabel + '”快捷项');
           } catch (_) { return null; }
-        }, '今天快捷项');
-        await click(shortcut, '选择今天的任务开始时间');
+        }, shortcutLabel + '快捷项');
+        await click(shortcut, '选择' + shortcutLabel + '的任务开始时间');
         await wait(() => range.querySelector('input[placeholder="开始日期"]')?.value === today &&
           range.querySelector('input[placeholder="结束日期"]')?.value === today,
-        '任务开始时间设为今天', 5000);
+        '任务开始时间设为' + shortcutLabel, 5000);
         if (!selected) {
           const confirms = Array.from(document.querySelectorAll('button'))
             .filter(x => visible(x) && text(x) === '确定');
-          if (confirms.length === 1) await click(confirms[0], '应用今天的任务日期筛选');
+          if (confirms.length === 1) await click(confirms[0], '应用' + shortcutLabel + '的任务日期筛选');
         }
         await wait(() => {
           try {
@@ -945,7 +1040,7 @@
             const rows = taskRows(table.data);
             return rows.every(x => x.day === today) && taskListReady(drawer);
           } catch (_) { return false; }
-        }, '今天的调控任务列表刷新', 20000);
+        }, shortcutLabel + '的调控任务列表刷新', 20000);
         log('已将当前计划的一键调速任务开始时间筛选为 ' + today);
       }
       async function openTasks() {
@@ -1000,16 +1095,17 @@
           catch (_) { return false; }
         }, '返回锁定计划列表', 18000);
       }
-      async function scanToday() {
+      async function scanToday(day = localDay(), shortcutLabel = '今天') {
         const drawer = await openTasks();
-        await applyTodayFilter(drawer);
+        await applyTodayFilter(drawer, day, shortcutLabel);
         await wait(() => {
           try { return taskListReady(drawer); } catch (_) { return false; }
         }, '调控任务数据加载', 20000);
         let table = taskTable(drawer);
         let { footer } = table;
         if (emptyTaskList(drawer, table)) {
-          if (state.run) { state.run.lastTodayCents = 0; state.run.lastScanAt = Date.now(); saveRun(); }
+          if (state.run && shortcutLabel === '今天') { state.run.lastTodayCents = 0; state.run.lastScanAt = Date.now(); saveRun(); }
+          if (shortcutLabel !== '今天') await applyTodayFilter(drawer);
           await closeTasks();
           return { items: [], totalCents: 0 };
         }
@@ -1028,7 +1124,7 @@
             catch (_) { return false; }
           }, '任务第一页数据');
         }
-        const today = localDay(), items = [], ids = new Set();
+        const today = day, items = [], ids = new Set();
         let page = 0;
         while (++page <= MAX_SCAN_PAGES) {
           await wait(() => {
@@ -1047,7 +1143,7 @@
             if (ids.has(item.id)) throw new Error('翻页后出现重复任务 ID，列表尚未稳定');
             ids.add(item.id);
             if (item.day !== today) {
-              throw new Error('按今天筛选后仍出现其他创建日期的任务，无法确认当日预算');
+              throw new Error('按' + shortcutLabel + '筛选后仍出现其他创建日期的任务，无法核对任务列表');
             }
             items.push(item);
           }
@@ -1074,7 +1170,8 @@
         }
         if (page > MAX_SCAN_PAGES) throw new Error('今日任务超过安全扫描页数，无法确认当日上限');
         const totalCents = items.reduce((sum, x) => sum + x.budgetCents, 0);
-        if (state.run) { state.run.lastTodayCents = totalCents; state.run.lastScanAt = Date.now(); saveRun(); }
+        if (state.run && shortcutLabel === '今天') { state.run.lastTodayCents = totalCents; state.run.lastScanAt = Date.now(); saveRun(); }
+        if (shortcutLabel !== '今天') await applyTodayFilter(drawer);
         await closeTasks();
         return { items, totalCents };
       }
@@ -1301,11 +1398,29 @@
           item?.accountId === run.accountId && item.planId === run.planId && runDay(item) === run.day &&
           (item.pending || item.confirmed?.length > 0));
       }
+      async function findActiveSpeedTask() {
+        for (const [day, label] of [[localDay(), '今天'], [localDay(new Date(Date.now() - 86400000)), '昨天']]) {
+          const scan = await scanToday(day, label);
+          const active = scan.items.find(item => /^调控中(?:\s|$)/.test(item.state) &&
+            item.mode === '一键起量' && item.goal === '直播间购买');
+          if (active) return active;
+        }
+        return null;
+      }
+
       async function submitOnce(directFirst = false) {
         const run = state.run;
         if (!run || run.status !== 'scheduled') throw new Error('轮次状态不允许提交');
         if (localDay() !== run.day) { stopRun('已跨到新的一天', 'complete'); return; }
         assertIdentity();
+        if (run.firstOnly) {
+          const existing = await findActiveSpeedTask();
+          if (existing) {
+            run.confirmed.push({ id: existing.id, source: 'existing' });
+            stopRun('已有在投一键调速任务 ' + existing.id + '，跳过调速首轮', 'complete');
+            return;
+          }
+        }
         const firstKey = firstSubmitKey(run);
         if (directFirst && !GM_getValue(firstKey, false)) {
           if (run.budgetCents > run.capCents) throw new Error('首轮预算超过该计划当日上限');
@@ -1806,7 +1921,7 @@
       function autoRunSummary(r) {
         return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
           planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
-          confirmed: (r.confirmed || []).length, orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
+          confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '', orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
           reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
       }
       helperRegistry.register('speed', () => ({
@@ -1832,6 +1947,7 @@
           if (state.run?.orchestrationId !== orchestrationId) throw new Error(state.phase);
           return { phase: state.phase, run: autoRunSummary(state.run) };
         },
+        inspectActive: async () => ({ taskId: (await findActiveSpeedTask())?.id || '' }),
         inspect: () => readCfg(),
         close: () => { state.open = false; render(); return true; }
       });
@@ -1847,7 +1963,7 @@
     mountWithPrivateStorage('governor', function (GM_getValue, GM_setValue, sessionStorage) {
       'use strict';
 
-      const ROOT = 'qc-task-governor-root';
+      const ROOT = 'qc-task-governor-root-bundled';
       if (window.top !== window.self || document.getElementById(ROOT)) return;
       const host = document.createElement('div');
       host.id = ROOT;
@@ -2804,7 +2920,7 @@
     mountWithPrivateStorage('chase', function (GM_getValue, GM_setValue, sessionStorage) {
       'use strict';
 
-      if (window.top !== window.self || document.getElementById('qc-chase-helper-root')) return;
+      if (window.top !== window.self || document.getElementById('qc-chase-helper-root-bundled')) return;
 
       var STORAGE_KEY = 'qc-chase-helper-journal-v1';
       var BATCH_KEY = 'qc-chase-helper-live-batch-v1';
@@ -5699,7 +5815,7 @@
       }
 
       var host = document.createElement('div');
-      host.id = 'qc-chase-helper-root';
+      host.id = 'qc-chase-helper-root-bundled';
       document.body.appendChild(host);
       var shadow = host.attachShadow({ mode: 'open' });
 
@@ -6093,6 +6209,11 @@
       }
       await helperCall('speed', 'lock', target, 15000);
       if (isDry()) {
+        const { result: active } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);
+        if (active.taskId) {
+          await closeHelper('speed');
+          return { skipped: true, note: '已有在投一键调速任务 ' + active.taskId + '，跳过调速首轮' };
+        }
         const { result } = await helperCall('speed', 'inspect', {}, 10000);
         await closeHelper('speed');
         return { note: '演练：首轮预算 ' + (result.budgetCents / 100) + ' 元，时长 ' + result.hours + ' 小时' };
@@ -6193,7 +6314,7 @@
     const r = st?.run;
     if (matchingTarget(r, target) && r.firstOnly && r.status === 'complete' && r.confirmed > 0 && !r.pending && !r.nextAt) {
       await closeHelper('speed');
-      return { note: r.reason || '首轮已核对' };
+      return { skipped: !!r.existingTaskId, note: r.reason || '首轮已核对' };
     }
     throw new Error('调速首轮结果需核对：' + (r?.reason || st?.phase || '没有匹配的运行记录'));
   }
@@ -6253,12 +6374,14 @@
         const run = loadRun();
         if (!run || run.status !== 'running') return;
         if (takeOver && run.tab !== TAB) {
+          if (!belongsToHandoff(run)) return;
           if (urlAccount() !== (run.steps[run.idx]?.accountId || run.accountId)) return;
           if (run.tab && run.steps[run.idx]?.sub) {
             if (manual) alert('本步可能已有提交，请先恢复原标签页并核对');
             return;
           }
           run.tab = TAB;
+          delete run.handoff;
           runLog(run, '在当前千川标签页接管流程');
           saveRun(run);
         }
@@ -6293,14 +6416,15 @@
         saveRun(run);
         currentExecution = { id: run.id, idx: run.idx };
         try {
+          if (!await standalonePreflight(step)) break;
           const result = await STEPS[step.kind](step);
           run = checkStop();
           const cur = run.steps[run.idx];
-          cur.status = 'done';
+          cur.status = result?.skipped ? 'skipped' : 'done';
           cur.sub = '';
           cur.note = result && result.note || '';
           cur.endedAt = Date.now();
-          runLog(run, '完成：' + cur.title + (cur.note ? ' —— ' + cur.note : ''));
+          runLog(run, (result?.skipped ? '跳过：' : '完成：') + cur.title + (cur.note ? ' —— ' + cur.note : ''));
           run.idx++;
           saveRun(run);
         } catch (error) {
@@ -6336,7 +6460,7 @@
   function claimRunIfMine() {
     const run = loadRun();
     if (!run || run.status !== 'running' || location.origin !== QC) return;
-    if (!run.tab && Date.now() < run.claimUntil && urlAccount() === run.accountId && TAB) {
+    if (!run.tab && Date.now() < run.claimUntil && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) && TAB && belongsToHandoff(run)) {
       setTimeout(() => mainLoop(true), 1500);
       return;
     }

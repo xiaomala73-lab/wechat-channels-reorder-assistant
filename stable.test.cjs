@@ -110,7 +110,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.8$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.9$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -150,6 +150,16 @@ test('a completed run started in a manually opened account tab leaves it open', 
 
 const firstAccount = '1835686976036939';
 const secondAccount = '1784966466243595';
+const additions = [
+  ['1839689997046217', [['1840851764337800', '2', 2]]],
+  ['1848833559624839', [
+    ['1871602977211450', '1.5', 10],
+    ['1867205504686219', '1.5', 10],
+    ['1861549677969523', '2.2', 10],
+  ]],
+  ['1802095151281444', [['1832800495529143', '2.3', 1]]],
+];
+const accountsInOrder = [firstAccount, secondAccount, ...additions.map(([account]) => account)];
 const arkUrl = 'https://agent.oceanengine.com/agent/bidding/bidding-adv';
 
 test('the second account repeats live steps and includes just the two specified product plans in order', () => {
@@ -164,14 +174,32 @@ test('the second account repeats live steps and includes just the two specified 
   assert.equal(run.steps.find(step => step.kind === 'finish').accountId, firstAccount);
 });
 
-test('a completed account waits for actual closure before the next account opens', async () => {
+test('the three product-only accounts keep the configured order and the assistants’ plan defaults', () => {
+  const run = runPage(arkUrl).newRun(0, '', true);
+  assert.deepEqual(Array.from(run.steps.filter(step => step.kind === 'enter'), step => step.accountId), accountsInOrder);
+  const governorStart = script.indexOf('const PLAN_ROI_DEFAULTS');
+  const governorEnd = script.indexOf('function changeAction(', governorStart);
+  const applyGovernor = vm.runInNewContext(script.slice(governorStart, governorEnd) +
+    '\nlock => { applyPlanDefaults(lock); return cfg.productRoi; };',
+    { cfg: {}, state: {}, GM_setValue() {}, CFG_KEY: '' });
+  const chaseStart = script.indexOf('function chasePlanDefaults(');
+  const chaseEnd = script.indexOf('async function captureCurrent(', chaseStart);
+  const chaseDefaults = vm.runInNewContext(script.slice(chaseStart, chaseEnd) + '\nchasePlanDefaults;');
+  for (const [accountId, plans] of additions) {
+    const steps = run.steps.filter(step => step.accountId === accountId);
+    assert.deepEqual(Array.from(steps, ({ kind, planId }) => kind + (planId ? ':' + planId : '')),
+      ['enter', ...plans.flatMap(([id]) => ['gov:' + id, 'chase:' + id]), 'finish']);
+    for (const [planId, roi, groupSize] of plans) {
+      assert.equal(applyGovernor({ accountId, planId, kind: 'product' }), roi);
+      assert.equal(chaseDefaults(planId).roiGroupSize, groupSize);
+    }
+  }
+});
+
+test('all five accounts wait for actual closure before opening the next account', async () => {
   const page = runPage(arkUrl, [], { deferClose: true });
-  let run = page.newRun(0, '', true);
+  const run = page.newRun(0, '', true);
   page.queueAccountTab(run, firstAccount);
-  page.saveRun(run);
-  run = page.loadRun();
-  run.tab = 'first-work-tab';
-  run.idx = run.steps.findIndex(step => step.kind === 'finish');
   page.saveRun(run);
   const from = script.indexOf('  let looping = false;');
   const to = script.indexOf('  function claimRunIfMine()', from);
@@ -183,33 +211,37 @@ test('a completed account waits for actual closure before the next account opens
     async waitPageSettled() {}, async standalonePreflight() { return true; },
     accountTabs: { sync() {} },
     queueAccountTab: page.queueAccountTab,
-    STEPS: { finish: async () => ({ note: 'finished first account' }) },
+    STEPS: { finish: async () => ({ note: 'finished account' }) },
   });
-  await loop(false, true);
-  const pending = page.loadRun();
-  assert.equal(pending.steps[pending.idx - 1].status, 'done');
-  assert.equal(pending.steps[pending.idx].kind, 'enter');
-  assert.equal(pending.steps[pending.idx].accountId, secondAccount);
-  assert.equal(pending.tab, '');
-  assert.equal(pending.claimUntil, 0);
-  const [firstUrl] = page.opened;
-  assert.deepEqual(page.events, ['open:' + firstUrl, 'close-request:' + firstUrl]);
-  page.saveRun(pending);
-  assert.equal(page.opened.length, 1);
-  page.tabs[0].completeClose();
-  const secondUrl = page.opened[1];
-  assert.equal(new URL(secondUrl).searchParams.get('accountId'), secondAccount);
-  assert.deepEqual(page.events, ['open:' + firstUrl, 'close-request:' + firstUrl, 'closed:' + firstUrl, 'open:' + secondUrl]);
-  const second = page.loadRun();
-  assert.equal(second.tabTransfer, undefined);
-  assert.equal(second.id, run.id);
-  assert.equal(second.dryRun, true);
-  assert.equal(second.steps[second.idx - 1].note, 'finished first account');
-  second.status = 'done';
-  second.idx = second.steps.length;
-  page.saveRun(second);
-  assert.equal(page.events.at(-1), 'close-request:' + secondUrl);
-  page.tabs[1].completeClose();
+  for (const [i, accountId] of accountsInOrder.entries()) {
+    const before = page.loadRun();
+    assert.equal(before.id, run.id);
+    assert.equal(before.dryRun, true);
+    assert.equal(before.tabTransfer, undefined);
+    const currentUrl = page.opened[i];
+    assert.equal(new URL(currentUrl).searchParams.get('accountId'), accountId);
+    before.tab = 'first-work-tab';
+    before.idx = before.steps.findIndex(step => step.kind === 'finish' && step.accountId === accountId);
+    page.saveRun(before);
+    await loop(false, true);
+    const pending = page.loadRun();
+    assert.equal(pending.steps[pending.idx - 1].status, 'done');
+    assert.equal(pending.steps[pending.idx - 1].note, 'finished account');
+    assert.equal(page.events.at(-1), 'close-request:' + currentUrl);
+    assert.equal(page.opened.length, i + 1);
+    if (i < accountsInOrder.length - 1) {
+      assert.equal(pending.steps[pending.idx].kind, 'enter');
+      assert.equal(pending.steps[pending.idx].accountId, accountsInOrder[i + 1]);
+      assert.equal(pending.tab, '');
+      assert.equal(pending.claimUntil, 0);
+      page.saveRun(pending);
+      assert.equal(page.opened.length, i + 1);
+    } else {
+      assert.equal(pending.status, 'done');
+    }
+    page.tabs[i].completeClose();
+    assert.equal(page.events[i * 3 + 2], 'closed:' + currentUrl);
+  }
   assert.deepEqual(page.closed, page.opened);
 });
 
@@ -734,12 +766,13 @@ test('manual continuation rechecks only the exact stored first-round task and ke
   assert.equal(reads, 2);
 });
 
-test('a formal speed step skips a confirmed active task before attempting to obtain an old lease', async () => {
+test('a formal speed step skips both active tasks and pre-submit conflicts without trying a new round', async () => {
   const from = script.indexOf('  const STEPS = {');
   const to = script.indexOf('  async function openChasePage(', from);
   assert.ok(from >= 0 && to > from);
   const commands = [], checkpoints = [];
-  let inspectCount = 0, showTaskOnFirstRead = true;
+  let existing = { taskId: 'fixture-task' };
+  let submitError = '调速助手返回：启动失败：该计划今天已有其他标签页的运行或待核对轮次';
   const target = { accountId: 'fixture-account', planId: 'fixture-plan' };
   const step = { ...target, sub: '' };
   const speed = vm.runInNewContext(script.slice(from, to) + '\nSTEPS.speed;', {
@@ -750,14 +783,12 @@ test('a formal speed step skips a confirmed active task before attempting to obt
     closeHelper: async () => {},
     isDry: () => false,
     readPeerActivity: null,
+    isOtherSpeedRound: message => message.startsWith('调速助手返回：启动失败：该计划今天已有其他标签页'),
     patchStep: change => { checkpoints.push(change.sub); },
     helperCall: async (_name, cmd) => {
       commands.push(cmd);
-      if (cmd === 'inspectActive') {
-        inspectCount++;
-        return { result: { taskId: showTaskOnFirstRead || inspectCount > 1 ? 'fixture-task' : '' } };
-      }
-      if (cmd === 'startFirst') throw new Error('调速助手返回：启动失败：该计划今天已有其他标签页的运行或待核对轮次');
+      if (cmd === 'inspectActive') return { result: existing };
+      if (cmd === 'startFirst') throw new Error(submitError);
       return {};
     },
   });
@@ -765,11 +796,64 @@ test('a formal speed step skips a confirmed active task before attempting to obt
   assert.deepEqual(commands, ['lock', 'inspectActive']);
 
   commands.length = 0;
-  inspectCount = 0;
-  showTaskOnFirstRead = false;
+  existing = { conflict: '其他标签页已有该计划的调速轮次' };
   assert.equal((await speed(step)).skipped, true);
-  assert.deepEqual(commands, ['lock', 'inspectActive', 'startFirst', 'inspectActive']);
+  assert.deepEqual(commands, ['lock', 'inspectActive']);
+  assert.deepEqual(checkpoints, []);
+
+  commands.length = 0;
+  existing = { taskId: '' };
+  assert.equal((await speed(step)).skipped, true);
+  assert.deepEqual(commands, ['lock', 'inspectActive', 'startFirst']);
   assert.deepEqual(checkpoints, ['']);
+  submitError = '调速首轮提交结果尚未核对';
+  await assert.rejects(speed(step), /首轮提交结果尚未核对/);
+});
+
+test('speed lock checking reports a matching active lease before scanning the platform', async () => {
+  const from = script.indexOf('async function inspectSpeedTask(');
+  const to = script.indexOf('async function submitOnce(', from);
+  let other = { owner: 'another-tab', status: 'needs_review', day: '2026-12-01', startedAt: 1 };
+  let scans = 0;
+  const target = { accountId: 'account', planId: 'plan' };
+  const inspect = vm.runInNewContext(script.slice(from, to) + '\ninspectSpeedTask;', {
+    state: { lock: target }, tabToken: 'this-tab', localDay: () => '2026-12-01',
+    planRunKey: lock => lock.accountId + ':' + lock.planId,
+    GM_getValue: key => { assert.equal(key, 'account:plan'); return other; },
+    activeRun: run => run?.status === 'needs_review', runDay: run => run.day, timeText: () => '10:12:53',
+    async findActiveSpeedTask() { scans++; return { id: 'shown-task' }; },
+  });
+  assert.match((await inspect(target)).conflict, /10:12:53/);
+  assert.equal(scans, 0);
+  await assert.rejects(inspect({ ...target, planId: 'other-plan' }), /不一致/);
+  other = { ...other, day: '2026-11-30' };
+  assert.equal((await inspect(target)).taskId, 'shown-task');
+});
+
+test('upgrading in the original tab advances the saved foreign speed conflict to the next step', () => {
+  const url = 'https://qianchuan.jinritemai.com/overall-prom?aavid=' + firstAccount;
+  const page = runPage(url);
+  const run = page.newRun(1, page.TAB, false);
+  run.version = '0.2.8';
+  run.status = 'error';
+  run.steps[run.idx].status = 'error';
+  run.steps[run.idx].sub = 'started';
+  run.error = { reason: '调速助手返回：启动失败：该计划今天已有其他标签页的运行或待核对轮次（开始于 10:12:53）' };
+  page.saveRun(run);
+  const otherTab = runPage(url, [], { values: page.db });
+  assert.equal(otherTab.loadRun().status, 'error');
+  const originalTab = runPage(url, [], { values: page.db, sessionValues: page.session });
+  const continued = originalTab.loadRun();
+  assert.equal(continued.status, 'running');
+  assert.equal(continued.dryRun, false);
+  assert.equal(continued.idx, run.idx + 1);
+  assert.equal(continued.steps[run.idx].status, 'skipped');
+  assert.equal(continued.steps[run.idx].sub, '');
+  assert.equal(continued.steps[continued.idx].action, 'live-delete');
+  page.saveRun({ ...run, error: { reason: '调速首轮提交结果尚未核对' } });
+  const ownPending = runPage(url, [], { values: page.db, sessionValues: page.session }).loadRun();
+  assert.equal(ownPending.status, 'error');
+  assert.equal(ownPending.steps[run.idx].sub, 'started');
 });
 
 test('chase verification selects the platform task label for live and product plans', async () => {

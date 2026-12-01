@@ -3,12 +3,26 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.8';
-const nextAccount = {
-  accountId: '1784966466243595',
-  livePlanId: '1832698106712151',
-  productPlanIds: ['1832698672535955', '1832698376359401'],
-};
+const version = '0.2.9';
+const additionalAccounts = [
+  {
+    accountId: '1784966466243595',
+    livePlanId: '1832698106712151',
+    productPlanIds: ['1832698672535955', '1832698376359401'],
+  },
+  {
+    accountId: '1839689997046217',
+    productPlanIds: ['1840851764337800'],
+  },
+  {
+    accountId: '1848833559624839',
+    productPlanIds: ['1871602977211450', '1867205504686219', '1861549677969523'],
+  },
+  {
+    accountId: '1802095151281444',
+    productPlanIds: ['1832800495529143'],
+  },
+];
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
@@ -297,6 +311,27 @@ function belongsToHandoff(run) {
     new URL(location.href).searchParams.get('qcOrchTab') === run.handoff.token));
 }
 
+function isOtherSpeedRound(message) {
+  return typeof message === 'string' &&
+    message.includes('启动失败：该计划今天已有其他标签页的运行或待核对轮次');
+}
+
+function recoverOtherSpeedRound(run) {
+  const step = run?.steps[run.idx];
+  if (run?.status !== 'error' || !/^0\.2\.[678]$/.test(run.version) || run.tab !== TAB ||
+      step?.kind !== 'speed' || urlAccount() !== step.accountId || !isOtherSpeedRound(run.error?.reason)) return;
+  step.status = 'skipped';
+  step.sub = '';
+  step.endedAt = Date.now();
+  step.note = '该计划已有其他标签页的调速轮次，跳过首轮，保留原轮次';
+  runLog(run, step.note);
+  run.idx++;
+  run.status = 'running';
+  run.error = null;
+  run.phase = step.note;
+  saveRun(run);
+}
+
 async function findActiveSpeedTask() {
   for (const [day, label] of [[localDay(), '今天'], [localDay(new Date(Date.now() - 86400000)), '昨天']]) {
     const scan = await scanToday(day, label);
@@ -305,6 +340,17 @@ async function findActiveSpeedTask() {
     if (active) return active;
   }
   return null;
+}
+
+async function inspectSpeedTask({ accountId, planId }) {
+  if (state.lock?.accountId !== accountId || state.lock?.planId !== planId) {
+    throw new Error('调速核对的账户或计划与当前锁定不一致');
+  }
+  const other = GM_getValue(planRunKey(state.lock), null);
+  if (activeRun(other) && other.owner !== tabToken && runDay(other) === localDay()) {
+    return { conflict: '其他标签页已有该计划的调速轮次（开始于 ' + timeText(other.startedAt) + '）' };
+  }
+  return { taskId: (await findActiveSpeedTask())?.id || '' };
 }
 
 function canRetrySpeedPreflight(run) {
@@ -396,7 +442,7 @@ function adaptSpeedHelper(text) {
   text = replaceOnce(text, "'按今天筛选后仍出现其他创建日期的任务，无法确认当日预算'",
     "'按' + shortcutLabel + '筛选后仍出现其他创建日期的任务，无法核对任务列表'");
   text = replaceOnce(text, '  async function submitOnce(directFirst = false) {',
-    helperSource(findActiveSpeedTask) + '\n\n  async function submitOnce(directFirst = false) {');
+    helperSource(findActiveSpeedTask) + '\n\n' + helperSource(inspectSpeedTask) + '\n\n  async function submitOnce(directFirst = false) {');
   text = replaceOnce(text, '    const firstKey = firstSubmitKey(run);',
     "    if (run.firstOnly) {\n" +
     "      let existing;\n" +
@@ -434,7 +480,7 @@ function adaptSpeedHelper(text) {
     '      retryablePreflight: canRetrySpeedPreflight(r), orchestrationId:');
   text = replaceOnce(text, '    inspect: () => readCfg(),',
     "    recheckFirst: recheckFirstSpeedTask,\n" +
-    "    inspectActive: async () => ({ taskId: (await findActiveSpeedTask())?.id || '' }),\n" +
+    "    inspectActive: inspectSpeedTask,\n" +
     '    inspect: () => readCfg(),');
   return text;
 }
@@ -574,8 +620,9 @@ function build(directory) {
   let text = source(directory, 'qianchuan-orchestrator-windows', '0.2.0');
   text = replaceOnce(text, '// @version      0.2.0', '// @version      ' + version);
   text = replaceOnce(text, "const VERSION = '0.2.0';", "const VERSION = '" + version + "';");
+  const accountSource = additionalAccounts.map(account => JSON.stringify(account, null, 2).split('\n').join('\n    '));
   text = replaceOnce(text, '\n    }\n  ];\n  // ===================================================================',
-    '\n    },\n    ' + JSON.stringify(nextAccount, null, 2).split('\n').join('\n    ') +
+    '\n    },\n    ' + accountSource.join(',\n    ') +
     '\n  ];\n  // ===================================================================');
   text = replaceOnce(text, "    });\n    steps.push({ code: '完成', kind: 'finish', title: '关闭助手界面，汇总结果' });",
     "      steps.push({ ...base, code: pre + '完成', kind: 'finish', title: '完成千川户 ' + acc.accountId + '，汇总结果' });\n" +
@@ -604,6 +651,8 @@ function build(directory) {
     installStandaloneGuard,
     standalonePreflight,
     belongsToHandoff,
+    isOtherSpeedRound,
+    recoverOtherSpeedRound,
   ].map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : line).join('\n')).join('\n\n') + '\n\n' +
     '  const helperRegistry = createHelperRegistry();\n\n' +
     '  const accountTabs = ownedAccountTabs();\n\n' +
@@ -646,6 +695,11 @@ function build(directory) {
     "          run.tab = TAB;\n          delete run.handoff;\n          runLog(run, '在当前千川标签页接管流程');");
   text = replaceOnce(text, 'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === run.accountId && TAB) {',
     'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) && TAB && belongsToHandoff(run)) {');
+  text = replaceOnce(text, "  function claimRunIfMine() {\n    const run = loadRun();",
+    "  function claimRunIfMine() {\n" +
+    "    if (location.origin !== QC || !TAB) return;\n" +
+    "    recoverOtherSpeedRound(loadRun());\n" +
+    "    const run = loadRun();");
   text = replaceOnce(text, '          run.idx++;\n          saveRun(run);',
     "          run.idx++;\n" +
     "          const next = run.steps[run.idx];\n" +
@@ -673,19 +727,26 @@ function build(directory) {
   text = replaceRange(text, "      const st = await waitHelper('speed');", "    async gov(step) {",
     "      const st = await waitHelper('speed');\n" +
     "      const activeLocal = ['scheduled', 'submitting', 'needs_review'].includes(st.run?.status);\n" +
-    "      if (st.busy || (activeLocal && (st.run.accountId !== target.accountId || st.run.planId !== target.planId))) {\n" +
+    "      const skipSpeed = async note => {\n" +
+    "        await closeHelper('speed');\n" +
+    "        return { skipped: true, note: note + '，跳过调速首轮' };\n" +
+    "      };\n" +
+    "      if (activeLocal && st.run.accountId === target.accountId && st.run.planId === target.planId &&\n" +
+    "          st.run.orchestrationId !== target.orchestrationId) {\n" +
+    "        return await skipSpeed('该计划已有调速运行或待核对轮次');\n" +
+    "      }\n" +
+    "      if (st.busy || activeLocal) {\n" +
     "        throw new Error('调速助手有运行中或待核对的其他轮次：' + st.phase);\n" +
     "      }\n" +
-    "      if (!activeLocal) await helperCall('speed', 'lock', target, 15000);\n" +
+    "      await helperCall('speed', 'lock', target, 15000);\n" +
     "      const checkExisting = async () => {\n" +
-    "        const { result } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);\n" +
-    "        if (!result.taskId) return null;\n" +
-    "        await closeHelper('speed');\n" +
-    "        return { skipped: true, note: '已有在投一键调速任务 ' + result.taskId + '，跳过调速首轮' };\n" +
+    "        const { result } = await helperCall('speed', 'inspectActive', target, 5 * 60000);\n" +
+    "        if (result.conflict) return await skipSpeed(result.conflict);\n" +
+    "        if (result.taskId) return await skipSpeed('已有在投一键调速任务 ' + result.taskId);\n" +
+    "        return null;\n" +
     "      };\n" +
     "      const existing = await checkExisting();\n" +
     "      if (existing) return existing;\n" +
-    "      if (activeLocal) throw new Error('该计划有待核对的调速轮次，当前未查到在投任务：' + st.phase);\n" +
     "      if (isDry()) {\n" +
     "        const { result } = await helperCall('speed', 'inspect', {}, 10000);\n" +
     "        await closeHelper('speed');\n" +
@@ -700,10 +761,9 @@ function build(directory) {
     "      let res;\n" +
     "      try { res = await helperCall('speed', 'startFirst', target, 15 * 60000, { sub: 'started' }); }\n" +
     "      catch (error) {\n" +
-    "        if (error.message.includes('启动失败：该计划今天已有其他标签页的运行或待核对轮次')) {\n" +
+    "        if (isOtherSpeedRound(error.message)) {\n" +
     "          patchStep({ sub: '' });\n" +
-    "          const appeared = await checkExisting();\n" +
-    "          if (appeared) return appeared;\n" +
+    "          return await skipSpeed('其他标签页已有该计划的调速轮次，保留原轮次');\n" +
     "        }\n" +
     "        throw error;\n" +
     "      }\n" +

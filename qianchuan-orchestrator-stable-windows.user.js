@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.5
+// @version      0.2.6
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -31,7 +31,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.5';
+  const VERSION = '0.2.6';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -530,15 +530,15 @@
     if (urlAccount() !== accountId) return true;
     const active = ['governor', 'chase'].filter(standaloneBusy);
     const peerActive = readPeerActivity ? await readPeerActivity(accountId) : [];
-    active.push(...peerActive.filter(name => name !== 'speed' || step.kind === 'speed'));
+    active.push(...peerActive.filter(name => name !== 'speed'));
     checkStop();
     if (active.length) {
       throw new Error('当前账户的独立' + [...new Set(active)].map(name => HELPERS[name].label).join('、') +
-        '正在执行。等本轮结束后，点击「检查并继续」。');
+        '正在执行。等本轮结束后，点击「从断点继续」。');
     }
     if (!standaloneBusy('speed')) return true;
     if (step.sub || run.handoff) {
-      throw new Error('当前标签页的独立调速助手正在执行。处理完当前轮次后，点击「检查并继续」。');
+      throw new Error('当前标签页的独立调速助手正在执行。处理完当前轮次后，点击「从断点继续」。');
     }
     const token = crypto.randomUUID();
     const url = new URL(qcPlanUrl(accountId, 2));
@@ -4966,9 +4966,17 @@
           return !!context('uni_task_center').drawer;
         }, '调控任务页');
         drawer = context('uni_task_center').drawer;
-        var radio = unique(Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))
-          .filter(function (el) { return exactText(el) === '素材追投'; }), '素材追投任务标签');
-        if (!radio.className.includes('--checked')) await safeClick(radio, '素材追投任务标签', true);
+        const taskLabel = state.config.planKind === 'live' ? '素材/人群追投' : '素材追投';
+        const findTaskRadio = () => {
+          const page = context('uni_task_center').drawer;
+          const radios = Array.from(page.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))
+            .filter(el => visible(el) && exactText(el) === taskLabel);
+          if (radios.length > 1) throw new Error(taskLabel + '任务标签出现多个');
+          return radios[0] || null;
+        };
+        const radio = await waitFor(findTaskRadio, taskLabel + '任务标签', 15000);
+        if (!radio.className.includes('--checked')) await safeClick(radio, taskLabel + '任务标签', true);
+        await waitFor(() => findTaskRadio()?.className.includes('--checked'), '确认进入' + taskLabel + '任务列表', 10000);
         await waitFor(function () { return taskTable(context('uni_task_center').drawer); }, '素材追投任务列表', 10000);
       }
 
@@ -5068,7 +5076,7 @@
           } else {
             var row = found[0];
             g.taskId = row.taskId;
-            g.status = row.count === g.count && row.budget === g.budget &&
+            g.status = !!row.taskId && row.count === g.count && row.budget === g.budget &&
               (state.config.planKind === 'live' || row.hours === g.hours) &&
               row.state.startsWith('调控中') ?
               'verified' : 'mismatch';
@@ -5386,7 +5394,7 @@
         }
       }
 
-      async function recheckPending() {
+      async function recheckPending(target = null) {
         if (state.busy) return;
         state.busy = true;
         state.stopRequested = false;
@@ -5395,9 +5403,13 @@
         try {
           await dismissKnownPromo();
           var current = context(null, true);
+          if (target && (target.accountId !== current.accountId || target.planId !== current.planId ||
+              !target.orchestrationId || !target.runId)) throw new Error('断点追投的账户、计划或轮次不匹配');
           var pending = journal.runs.filter(function (run) {
             return run.accountId === current.accountId && run.planId === current.planId &&
-              run.groups.some(function (g) { return g.status !== 'verified'; });
+              (target ? run.id === target.runId && run.orchestrationId === target.orchestrationId &&
+                run.status === 'needs_review' && !run.manuallyClosed && !run.executionError && !run.incomplete && run.groups.length > 0
+                : run.groups.some(g => g.status !== 'verified'));
           });
           if (!pending.length) throw new Error('当前计划没有待核查的脚本提交记录');
           state.config.accountId = current.accountId;
@@ -5406,7 +5418,8 @@
           state.config.planName = current.planName;
           state.config.planKind = current.planKind;
           const point = chaseCheckpoint(state.config);
-          const run = pending.find(item => item.id === point?.runId) || pending[pending.length - 1];
+          if (target && (point || pending.length !== 1)) throw new Error('当前还有续跑记录，无法直接结束这轮追投');
+          const run = target ? pending[0] : pending.find(item => item.id === point?.runId) || pending[pending.length - 1];
           state.currentRun = run;
           setPhase('只重新核查调控任务，不提交素材');
           run.verifyIncomplete = false;
@@ -5424,9 +5437,12 @@
           saveJournal();
           state.report = makeReport(run);
           setPhase(allGood ? '核查完成；未新增追投任务' : '核查未通过；未新增追投任务');
+          if (target && !allGood) throw new Error('原追投任务的名称、素材数、预算或状态仍未全部匹配');
+          return autoRunSummary(run);
         } catch (error) {
           if (state.currentRun) state.report = makeReport(state.currentRun);
           setPhase('重新核查停止：' + error.message);
+          if (target) throw error;
         } finally {
           state.busy = false;
           state.currentRun = null;
@@ -6087,7 +6103,7 @@
         if (resume) resume.onclick = event => { if (event.isTrusted) void start(true); };
         const closeRun = shadow.getElementById('close-run');
         if (closeRun) closeRun.onclick = closePausedRun;
-        shadow.getElementById('recheck').onclick = recheckPending;
+        shadow.getElementById('recheck').onclick = () => recheckPending();
         shadow.getElementById('stop').onclick = function () {
           state.stopRequested = true;
           state.stopMessage = '用户已请求停止';
@@ -6107,6 +6123,7 @@
       function autoRunSummary(r) {
         return r ? { id: r.id, status: r.status, startedAt: r.startedAt, accountId: r.accountId, planId: r.planId,
           orchestrationId: r.orchestrationId || '', pending: (r.groups || []).some(g => g.status !== 'prepared' && (!g.uiSuccess || ['possible_duplicate', 'mismatch'].includes(g.status))),
+          recheckable: r.status === 'needs_review' && !r.manuallyClosed && !r.executionError && !r.incomplete && !!r.groups?.length,
           groups: (r.groups || []).length,
           verified: (r.groups || []).filter(function (g) { return g.status === 'verified'; }).length,
           stopReason: r.stopReason || '', manuallyClosed: !!r.manuallyClosed } : null;
@@ -6149,6 +6166,7 @@
           await start(true);
           return { phase: state.phase, run: autoRunSummary(state.currentRun) };
         },
+        recheckRound: target => recheckPending(target),
         inspect: function () {
           readFormSnapshot();
           validateConfig();
@@ -6269,21 +6287,41 @@
       await ensureLiveList(step.accountId, step.planId);
       await clearPopups();
       const st = await waitHelper('speed');
-      if (st.busy || ['scheduled', 'submitting', 'needs_review'].includes(st.run?.status)) {
-        throw new Error('调速助手有运行中或待核对的轮次：' + st.phase);
+      const activeLocal = ['scheduled', 'submitting', 'needs_review'].includes(st.run?.status);
+      if (st.busy || (activeLocal && (st.run.accountId !== target.accountId || st.run.planId !== target.planId))) {
+        throw new Error('调速助手有运行中或待核对的其他轮次：' + st.phase);
       }
-      await helperCall('speed', 'lock', target, 15000);
+      if (!activeLocal) await helperCall('speed', 'lock', target, 15000);
+      const checkExisting = async () => {
+        const { result } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);
+        if (!result.taskId) return null;
+        await closeHelper('speed');
+        return { skipped: true, note: '已有在投一键调速任务 ' + result.taskId + '，跳过调速首轮' };
+      };
+      const existing = await checkExisting();
+      if (existing) return existing;
+      if (activeLocal) throw new Error('该计划有待核对的调速轮次，当前未查到在投任务：' + st.phase);
       if (isDry()) {
-        const { result: active } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);
-        if (active.taskId) {
-          await closeHelper('speed');
-          return { skipped: true, note: '已有在投一键调速任务 ' + active.taskId + '，跳过调速首轮' };
-        }
         const { result } = await helperCall('speed', 'inspect', {}, 10000);
         await closeHelper('speed');
         return { note: '演练：首轮预算 ' + (result.budgetCents / 100) + ' 元，时长 ' + result.hours + ' 小时' };
       }
-      const res = await helperCall('speed', 'startFirst', target, 15 * 60000, { sub: 'started' });
+      const peers = readPeerActivity ? await readPeerActivity(step.accountId) : [];
+      if (peers.includes('speed')) {
+        const appeared = await checkExisting();
+        if (appeared) return appeared;
+        throw new Error('独立调速助手正在提交或核对，暂未查到在投任务，保留本步');
+      }
+      let res;
+      try { res = await helperCall('speed', 'startFirst', target, 15 * 60000, { sub: 'started' }); }
+      catch (error) {
+        if (error.message.includes('启动失败：该计划今天已有其他标签页的运行或待核对轮次')) {
+          patchStep({ sub: '' });
+          const appeared = await checkExisting();
+          if (appeared) return appeared;
+        }
+        throw error;
+      }
       return await speedResult(res.status, target);
     },
 
@@ -6337,10 +6375,22 @@
     async chase(step) {
       const target = operationContext(step);
       if (step.sub === 'started') {
-        const restored = await waitHelper('chase');
+        let restored = await waitHelper('chase');
         if (!restored.busy && !restored.refreshing && !restored.refreshPending && !matchingTarget(restored.lastRun, target)) {
           await openChasePage(step);
           await helperCall('chase', 'lock', target, 60000);
+          restored = helperStatus('chase');
+        }
+        const last = restored?.lastRun;
+        if (!restored?.busy && !restored?.refreshing && !restored?.refreshPending && !restored?.checkpoint &&
+            matchingTarget(last, target) && last.recheckable) {
+          log('从断点只读核查原追投轮次');
+          const { result } = await helperCall('chase', 'recheckRound', { ...target, runId: last.id }, 5 * 60000);
+          if (!matchingTarget(result, target) || result.status !== 'verified' || result.pending) {
+            throw new Error('原追投轮次尚未全部核对');
+          }
+          await closeHelper('chase');
+          return { note: '断点核查通过，已确认原轮次 ' + result.verified + '/' + result.groups + ' 组' };
         }
         return await monitorChase(target);
       }
@@ -6614,8 +6664,8 @@
       actions = `<div class="row"><button class="btn danger" id="stop">停止总控</button>${!mine && onQc && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) ? '<button class="btn" id="take">在本标签页继续</button>' : ''}</div>
         ${!mine ? `<div class="warn">${run.tab ? '流程由另一个千川标签页执行中。' : '等待新打开的千川标签页接管…'}</div>` : ''}`;
     } else if (status === 'error') {
-      actions = `<div class="row">${onQc ? '<button class="btn primary" id="retry">检查并继续</button><button class="btn" id="skip">跳过本步继续</button>' : ''}<button class="btn danger" id="abandon">结束本次运行</button></div>
-        ${onQc ? '<div class="muted" style="margin-top:6px">先在千川页面人工核对/处理，再点“重试本步”。重试会在当前标签页继续。</div>' : ''}`;
+      actions = `<div class="row">${onQc ? '<button class="btn primary" id="retry">从断点继续</button><button class="btn" id="skip">跳过本步，继续后续</button>' : ''}<button class="btn danger" id="abandon">结束本次运行</button></div>
+        ${onQc ? '<div class="muted" style="margin-top:6px">在原千川标签页继续本轮。已经提交的步骤会先检查原记录。</div>' : ''}`;
     }
     const err = run && run.error ? `<div class="err">停在：第 ${esc(run.error.code)} 步 —— ${esc(run.error.title)}\n原因：${esc(run.error.reason)}${run.error.helperPhase ? '\n助手状态：' + esc(run.error.helperPhase) : ''}\n时间：${esc(stamp(run.error.at))}</div>` : '';
     shadow.innerHTML = css + `<button class="launcher ${launcherClass}" id="launch" style="display:${ui.open ? 'none' : 'block'};bottom:${ui.launcherBottom}px"><span class="dot"></span>${launcherText}</button>
@@ -6672,9 +6722,10 @@
       const step = run.steps[run.idx];
       if (step.accountId && urlAccount() !== step.accountId) { alert('请在本步对应的千川账户继续'); return; }
       if (step.sub && run.tab !== TAB) { alert('请在原标签页核对该助手的提交记录'); return; }
+      if (step.kind === 'speed' && run.error?.reason?.includes('启动失败：该计划今天已有其他标签页的运行或待核对轮次')) step.sub = '';
       step.status = 'pending'; step.note = '';
-      run.status = 'running'; run.error = null; run.tab = TAB; run.phase = '检查并继续：' + step.title;
-      runLog(run, '用户点击“重试本步”');
+      run.status = 'running'; run.error = null; run.tab = TAB; run.phase = '从断点继续：' + step.title;
+      runLog(run, '用户点击「从断点继续」');
       saveRun(run); mainLoop();
     };
     if ($('skip')) $('skip').onclick = event => {

@@ -83,7 +83,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.5$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.6$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -322,16 +322,17 @@ test('a saved preflight failure can continue from step one without retrying an a
     ensureLiveList: async () => calls.push('plan-list'),
     clearPopups: async () => {},
     isDry: () => false,
+    readPeerActivity: null,
     helperCall: async (_helper, cmd) => {
       calls.push(cmd);
-      return { status: state };
+      return cmd === 'inspectActive' ? { result: { taskId: '' } } : { status: state };
     },
     speedResult: async () => ({ note: 'verified' }),
   };
   const speed = vm.runInNewContext(script.slice(from, to) + '\nSTEPS.speed;', context);
   assert.match((await speed(step)).note, /verified/);
   assert.deepEqual(checkpoints, ['']);
-  assert.deepEqual(calls, ['plan-list', 'lock', 'startFirst']);
+  assert.deepEqual(calls, ['plan-list', 'lock', 'inspectActive', 'startFirst']);
   record.retryablePreflight = false;
   calls.length = 0;
   checkpoints.length = 0;
@@ -461,4 +462,139 @@ test('manual continuation rechecks only the exact stored first-round task and ke
   assert.equal(run.confirmed[0].id, task.id);
   assert.match(reason, /已核对/);
   assert.equal(reads, 2);
+});
+
+test('a formal speed step skips a confirmed active task before attempting to obtain an old lease', async () => {
+  const from = script.indexOf('  const STEPS = {');
+  const to = script.indexOf('  async function openChasePage(', from);
+  assert.ok(from >= 0 && to > from);
+  const commands = [], checkpoints = [];
+  let inspectCount = 0, showTaskOnFirstRead = true;
+  const target = { accountId: 'fixture-account', planId: 'fixture-plan' };
+  const step = { ...target, sub: '' };
+  const speed = vm.runInNewContext(script.slice(from, to) + '\nSTEPS.speed;', {
+    operationContext: () => target,
+    ensureLiveList: async () => {},
+    clearPopups: async () => {},
+    waitHelper: async () => ({}),
+    closeHelper: async () => {},
+    isDry: () => false,
+    readPeerActivity: null,
+    patchStep: change => { checkpoints.push(change.sub); },
+    helperCall: async (_name, cmd) => {
+      commands.push(cmd);
+      if (cmd === 'inspectActive') {
+        inspectCount++;
+        return { result: { taskId: showTaskOnFirstRead || inspectCount > 1 ? 'fixture-task' : '' } };
+      }
+      if (cmd === 'startFirst') throw new Error('调速助手返回：启动失败：该计划今天已有其他标签页的运行或待核对轮次');
+      return {};
+    },
+  });
+  assert.equal((await speed(step)).skipped, true);
+  assert.deepEqual(commands, ['lock', 'inspectActive']);
+
+  commands.length = 0;
+  inspectCount = 0;
+  showTaskOnFirstRead = false;
+  assert.equal((await speed(step)).skipped, true);
+  assert.deepEqual(commands, ['lock', 'inspectActive', 'startFirst', 'inspectActive']);
+  assert.deepEqual(checkpoints, ['']);
+});
+
+test('chase verification selects the platform task label for live and product plans', async () => {
+  const from = script.indexOf('async function openTaskCenter()');
+  const to = script.indexOf('function taskRows()', from);
+  assert.ok(from >= 0 && to > from);
+  for (const kind of ['live', 'product']) {
+    const label = kind === 'live' ? '素材/人群追投' : '素材追投';
+    const radio = { label, className: '' };
+    const wrong = { label: kind === 'live' ? '素材追投' : '素材/人群追投', className: '--checked' };
+    const tab = { id: 'rc-tabs-1-tab-uni_task_center', label: '调控', getAttribute: () => 'true' };
+    const drawer = { querySelectorAll: selector => selector.includes('role=') ? [tab] : [wrong, radio] };
+    const clicked = [];
+    const open = vm.runInNewContext(script.slice(from, to) + '\nopenTaskCenter;', {
+      context: () => ({ drawer }),
+      state: { config: { planKind: kind } },
+      unique: elements => { assert.equal(elements.length, 1); return elements[0]; },
+      exactText: element => element.label,
+      visible: () => true,
+      waitFor: async probe => probe(),
+      taskTable: () => ({}),
+      safeClick: async element => { clicked.push(element.label); element.className = '--checked'; },
+    });
+    await open();
+    assert.deepEqual(clicked, [label]);
+  }
+});
+
+test('breakpoint recheck uses only the original chase run and leaves later attempts untouched', async () => {
+  const from = script.indexOf('async function recheckPending(target = null)');
+  const to = script.indexOf('function refreshUnreadyLivePage(', from);
+  assert.ok(from >= 0 && to > from);
+  const target = { accountId: 'a', planId: 'p', orchestrationId: 'original:3', runId: 'wanted' };
+  const run = { ...target, id: 'wanted', status: 'needs_review', groups: [{ status: 'ui_success', uiSuccess: true }] };
+  const later = { ...run, id: 'newer', orchestrationId: 'other:3', groups: [{ status: 'ui_success', uiSuccess: true }] };
+  let checkpoint = null, audits = 0;
+  const state = { config: {}, currentRun: null, busy: false };
+  const recheck = vm.runInNewContext(script.slice(from, to) + '\nrecheckPending;', {
+    state,
+    context: () => ({ ...target, planKind: 'live' }),
+    journal: { runs: [run, later] },
+    chaseCheckpoint: () => checkpoint,
+    dismissKnownPromo: async () => {},
+    verifyTasks: async canWait => {
+      assert.equal(canWait, false);
+      assert.equal(state.currentRun, run);
+      run.groups[0].status = 'verified';
+      audits++;
+      return true;
+    },
+    render() {}, setPhase() {}, saveJournal() {},
+    makeReport: () => '',
+    autoRunSummary: item => ({ id: item.id, status: item.status }),
+  });
+  await assert.rejects(recheck({ ...target, planId: 'other-plan' }), /不匹配/);
+  checkpoint = { runId: 'wanted' };
+  await assert.rejects(recheck(target), /续跑记录/);
+  assert.equal(audits, 0);
+  checkpoint = null;
+  const result = await recheck(target);
+  assert.equal(result.status, 'verified');
+  assert.equal(audits, 1);
+  assert.equal(later.status, 'needs_review');
+});
+
+test('step three continues from the original chase review without issuing start or resume', async () => {
+  const from = script.indexOf('  const STEPS = {');
+  const to = script.indexOf('  async function openChasePage(', from);
+  const loopFrom = script.indexOf('  let looping = false;');
+  const loopTo = script.indexOf('  function claimRunIfMine()', loopFrom);
+  assert.ok(from >= 0 && to > from && loopFrom >= 0 && loopTo > loopFrom);
+  const target = { accountId: 'a', planId: 'p', orchestrationId: 'r:3' };
+  const chase = { ...target, kind: 'chase', sub: 'started', title: 'chase', status: 'pending' };
+  const next = { kind: 'gov', title: 'next', status: 'pending', accountId: 'a' };
+  const run = { id: 'r', tab: 'tab', idx: 0, status: 'running', steps: [chase, next] };
+  const commands = [];
+  const runLoop = vm.runInNewContext(script.slice(from, to) + script.slice(loopFrom, loopTo) + '\n' +
+    "STEPS.gov = async () => ({ note: 'next step reached' });\nmainLoop;", {
+    QC: 'fixture', location: { origin: 'fixture' }, TAB: 'tab', currentExecution: null,
+    loadRun: () => run, saveRun() {}, checkStop: () => run, operationContext: () => target,
+    runLog() {}, log() {}, render() {}, setInterval() {}, clearInterval() {},
+    async waitPageSettled() {}, async standalonePreflight() { return true; },
+    waitHelper: async () => ({ lastRun: { ...target, id: 'original', recheckable: true } }),
+    matchingTarget: (record, expected) => record?.orchestrationId === expected.orchestrationId,
+    helperCall: async (_name, command, args) => {
+      commands.push(command);
+      assert.equal(command, 'recheckRound');
+      assert.equal(args.runId, 'original');
+      return { result: { ...target, status: 'verified', verified: 4, groups: 4 } };
+    },
+    closeHelper: async () => {},
+  });
+  await runLoop(false, true);
+  assert.deepEqual(commands, ['recheckRound']);
+  assert.match(chase.note, /4\/4/);
+  assert.equal(next.note, 'next step reached');
+  assert.equal(run.status, 'done');
 });

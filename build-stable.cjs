@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.5';
+const version = '0.2.6';
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
@@ -134,15 +134,15 @@ async function standalonePreflight(step) {
   if (urlAccount() !== accountId) return true;
   const active = ['governor', 'chase'].filter(standaloneBusy);
   const peerActive = readPeerActivity ? await readPeerActivity(accountId) : [];
-  active.push(...peerActive.filter(name => name !== 'speed' || step.kind === 'speed'));
+  active.push(...peerActive.filter(name => name !== 'speed'));
   checkStop();
   if (active.length) {
     throw new Error('当前账户的独立' + [...new Set(active)].map(name => HELPERS[name].label).join('、') +
-      '正在执行。等本轮结束后，点击「检查并继续」。');
+      '正在执行。等本轮结束后，点击「从断点继续」。');
   }
   if (!standaloneBusy('speed')) return true;
   if (step.sub || run.handoff) {
-    throw new Error('当前标签页的独立调速助手正在执行。处理完当前轮次后，点击「检查并继续」。');
+    throw new Error('当前标签页的独立调速助手正在执行。处理完当前轮次后，点击「从断点继续」。');
   }
   const token = crypto.randomUUID();
   const url = new URL(qcPlanUrl(accountId, 2));
@@ -311,6 +311,54 @@ function adaptSpeedHelper(text) {
   return text;
 }
 
+function adaptChaseHelper(text) {
+  text = replaceRange(text, "    var radio = unique(Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))",
+    "    await waitFor(function () { return taskTable(context('uni_task_center').drawer); }",
+    "    const taskLabel = state.config.planKind === 'live' ? '素材/人群追投' : '素材追投';\n" +
+    "    const findTaskRadio = () => {\n" +
+    "      const page = context('uni_task_center').drawer;\n" +
+    "      const radios = Array.from(page.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))\n" +
+    "        .filter(el => visible(el) && exactText(el) === taskLabel);\n" +
+    "      if (radios.length > 1) throw new Error(taskLabel + '任务标签出现多个');\n" +
+    "      return radios[0] || null;\n" +
+    "    };\n" +
+    "    const radio = await waitFor(findTaskRadio, taskLabel + '任务标签', 15000);\n" +
+    "    if (!radio.className.includes('--checked')) await safeClick(radio, taskLabel + '任务标签', true);\n" +
+    "    await waitFor(() => findTaskRadio()?.className.includes('--checked'), '确认进入' + taskLabel + '任务列表', 10000);\n");
+  text = replaceOnce(text, 'g.status = row.count === g.count && row.budget === g.budget &&',
+    'g.status = !!row.taskId && row.count === g.count && row.budget === g.budget &&');
+  text = replaceOnce(text, '  async function recheckPending() {', '  async function recheckPending(target = null) {');
+  const start = text.indexOf('  async function recheckPending(target = null)');
+  const end = text.indexOf('  function refreshUnreadyLivePage(', start);
+  if (start < 0 || end <= start) throw new Error('Missing chase recheck');
+  let recheck = text.slice(start, end);
+  recheck = replaceOnce(recheck, "      var current = context(null, true);",
+    "      var current = context(null, true);\n" +
+    "      if (target && (target.accountId !== current.accountId || target.planId !== current.planId ||\n" +
+    "          !target.orchestrationId || !target.runId)) throw new Error('断点追投的账户、计划或轮次不匹配');");
+  recheck = replaceOnce(recheck, "          run.groups.some(function (g) { return g.status !== 'verified'; });",
+    "          (target ? run.id === target.runId && run.orchestrationId === target.orchestrationId &&\n" +
+    "            run.status === 'needs_review' && !run.manuallyClosed && !run.executionError && !run.incomplete && run.groups.length > 0\n" +
+    "            : run.groups.some(g => g.status !== 'verified'));");
+  recheck = replaceOnce(recheck, "      const run = pending.find(item => item.id === point?.runId) || pending[pending.length - 1];",
+    "      if (target && (point || pending.length !== 1)) throw new Error('当前还有续跑记录，无法直接结束这轮追投');\n" +
+    "      const run = target ? pending[0] : pending.find(item => item.id === point?.runId) || pending[pending.length - 1];");
+  recheck = replaceOnce(recheck, "      setPhase(allGood ? '核查完成；未新增追投任务' : '核查未通过；未新增追投任务');",
+    "      setPhase(allGood ? '核查完成；未新增追投任务' : '核查未通过；未新增追投任务');\n" +
+    "      if (target && !allGood) throw new Error('原追投任务的名称、素材数、预算或状态仍未全部匹配');\n" +
+    "      return autoRunSummary(run);");
+  recheck = replaceOnce(recheck, "      setPhase('重新核查停止：' + error.message);",
+    "      setPhase('重新核查停止：' + error.message);\n      if (target) throw error;");
+  text = text.slice(0, start) + recheck + text.slice(end);
+  text = replaceOnce(text, "    shadow.getElementById('recheck').onclick = recheckPending;",
+    "    shadow.getElementById('recheck').onclick = () => recheckPending();");
+  text = replaceOnce(text, "      groups: (r.groups || []).length,",
+    "      recheckable: r.status === 'needs_review' && !r.manuallyClosed && !r.executionError && !r.incomplete && !!r.groups?.length,\n" +
+    "      groups: (r.groups || []).length,");
+  text = replaceOnce(text, '    inspect: function () {', '    recheckRound: target => recheckPending(target),\n    inspect: function () {');
+  return text;
+}
+
 function packageHelper(directory, [name, stem, currentVersion, nextFunction, root]) {
   let text = source(directory, stem, currentVersion);
   if (!text.includes('// @version      ' + currentVersion)) throw new Error('Unexpected helper version: ' + stem);
@@ -325,6 +373,7 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
   if (replacements !== (name === 'chase' ? 2 : 1)) throw new Error('Unexpected root id references: ' + stem);
   text = text.replaceAll(rootLiteral, "'" + root + "-bundled'");
   if (name === 'speed') text = adaptSpeedHelper(text);
+  if (name === 'chase') text = adaptChaseHelper(text);
   return "    mountWithPrivateStorage('" + name + "', function (GM_getValue, GM_setValue, sessionStorage) {" +
     text.split('\n').map((line, i) => i && line ? '    ' + line : line).join('\n') + '    });';
 }
@@ -404,13 +453,72 @@ function build(directory) {
     "      if (name === 'speed' && ['startFirst', 'recheckFirst'].includes(cmd) && st?.phase && st.phase !== lastPhase) {\n" +
     "        lastPhase = st.phase;\n        setPhase('调速助手：' + lastPhase);\n      }\n" +
     "      if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running') {");
-  text = replaceOnce(text, "        const { result } = await helperCall('speed', 'inspect', {}, 10000);",
-    "        const { result: active } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);\n" +
-    "        if (active.taskId) {\n" +
-    "          await closeHelper('speed');\n" +
-    "          return { skipped: true, note: '已有在投一键调速任务 ' + active.taskId + '，跳过调速首轮' };\n" +
+  text = replaceRange(text, "      const st = await waitHelper('speed');", "    async gov(step) {",
+    "      const st = await waitHelper('speed');\n" +
+    "      const activeLocal = ['scheduled', 'submitting', 'needs_review'].includes(st.run?.status);\n" +
+    "      if (st.busy || (activeLocal && (st.run.accountId !== target.accountId || st.run.planId !== target.planId))) {\n" +
+    "        throw new Error('调速助手有运行中或待核对的其他轮次：' + st.phase);\n" +
+    "      }\n" +
+    "      if (!activeLocal) await helperCall('speed', 'lock', target, 15000);\n" +
+    "      const checkExisting = async () => {\n" +
+    "        const { result } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);\n" +
+    "        if (!result.taskId) return null;\n" +
+    "        await closeHelper('speed');\n" +
+    "        return { skipped: true, note: '已有在投一键调速任务 ' + result.taskId + '，跳过调速首轮' };\n" +
+    "      };\n" +
+    "      const existing = await checkExisting();\n" +
+    "      if (existing) return existing;\n" +
+    "      if (activeLocal) throw new Error('该计划有待核对的调速轮次，当前未查到在投任务：' + st.phase);\n" +
+    "      if (isDry()) {\n" +
+    "        const { result } = await helperCall('speed', 'inspect', {}, 10000);\n" +
+    "        await closeHelper('speed');\n" +
+    "        return { note: '演练：首轮预算 ' + (result.budgetCents / 100) + ' 元，时长 ' + result.hours + ' 小时' };\n" +
+    "      }\n" +
+    "      const peers = readPeerActivity ? await readPeerActivity(step.accountId) : [];\n" +
+    "      if (peers.includes('speed')) {\n" +
+    "        const appeared = await checkExisting();\n" +
+    "        if (appeared) return appeared;\n" +
+    "        throw new Error('独立调速助手正在提交或核对，暂未查到在投任务，保留本步');\n" +
+    "      }\n" +
+    "      let res;\n" +
+    "      try { res = await helperCall('speed', 'startFirst', target, 15 * 60000, { sub: 'started' }); }\n" +
+    "      catch (error) {\n" +
+    "        if (error.message.includes('启动失败：该计划今天已有其他标签页的运行或待核对轮次')) {\n" +
+    "          patchStep({ sub: '' });\n" +
+    "          const appeared = await checkExisting();\n" +
+    "          if (appeared) return appeared;\n" +
     "        }\n" +
-    "        const { result } = await helperCall('speed', 'inspect', {}, 10000);");
+    "        throw error;\n" +
+    "      }\n" +
+    "      return await speedResult(res.status, target);\n" +
+    "    },\n\n");
+  text = replaceOnce(text, "        const restored = await waitHelper('chase');",
+    "        let restored = await waitHelper('chase');");
+  text = replaceOnce(text, "          await helperCall('chase', 'lock', target, 60000);\n        }\n        return await monitorChase(target);",
+    "          await helperCall('chase', 'lock', target, 60000);\n" +
+    "          restored = helperStatus('chase');\n" +
+    "        }\n" +
+    "        const last = restored?.lastRun;\n" +
+    "        if (!restored?.busy && !restored?.refreshing && !restored?.refreshPending && !restored?.checkpoint &&\n" +
+    "            matchingTarget(last, target) && last.recheckable) {\n" +
+    "          log('从断点只读核查原追投轮次');\n" +
+    "          const { result } = await helperCall('chase', 'recheckRound', { ...target, runId: last.id }, 5 * 60000);\n" +
+    "          if (!matchingTarget(result, target) || result.status !== 'verified' || result.pending) {\n" +
+    "            throw new Error('原追投轮次尚未全部核对');\n" +
+    "          }\n" +
+    "          await closeHelper('chase');\n" +
+    "          return { note: '断点核查通过，已确认原轮次 ' + result.verified + '/' + result.groups + ' 组' };\n" +
+    "        }\n" +
+    "        return await monitorChase(target);");
+  text = replaceOnce(text, 'id="retry">检查并继续</button>', 'id="retry">从断点继续</button>');
+  text = replaceOnce(text, 'id="skip">跳过本步继续</button>', 'id="skip">跳过本步，继续后续</button>');
+  text = replaceOnce(text, '先在千川页面人工核对/处理，再点“重试本步”。重试会在当前标签页继续。',
+    '在原千川标签页继续本轮。已经提交的步骤会先检查原记录。');
+  text = replaceOnce(text, "      step.status = 'pending'; step.note = '';",
+    "      if (step.kind === 'speed' && run.error?.reason?.includes('启动失败：该计划今天已有其他标签页的运行或待核对轮次')) step.sub = '';\n" +
+    "      step.status = 'pending'; step.note = '';");
+  text = replaceOnce(text, "run.phase = '检查并继续：' + step.title;", "run.phase = '从断点继续：' + step.title;");
+  text = replaceOnce(text, "runLog(run, '用户点击“重试本步”');", "runLog(run, '用户点击「从断点继续」');");
   text = replaceOnce(text, "return { note: r.reason || '首轮已核对' };",
     "return { skipped: !!r.existingTaskId, note: r.reason || '首轮已核对' };");
   text = replaceOnce(text, "          cur.status = 'done';",

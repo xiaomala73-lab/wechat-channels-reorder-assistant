@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.3
+// @version      0.2.4
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -31,7 +31,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.3';
+  const VERSION = '0.2.4';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -925,24 +925,29 @@
         const tables = Array.from(drawer.querySelectorAll('table.main-vmok-plugin-table')).filter(visible);
         const header = tables.find(t => text(t).includes('调控预算(元)') && text(t).includes('创建时间'));
         if (!header) throw new Error('调控列表预算或创建时间列未就绪');
-        const data = tables.find(t => t.querySelector('tbody tr.main-vmok-plugin-tr'));
+        const container = header.closest('.main-vmok-plugin-table__container');
+        if (!container || !drawer.contains(container)) throw new Error('未定位到一键调速任务表');
+        const data = tables.find(t => container.contains(t) && t.querySelector('tbody tr.main-vmok-plugin-tr'));
         const footers = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper')).filter(visible);
         if (footers.length > 1) throw new Error('任务分页栏出现多个，无法核对任务');
         const footer = footers[0] || null;
-        return { data, footer };
+        return { data, footer, header, container };
       }
       function isEmptyTaskText(value) {
         return /(?:共\s*0\s*条|暂无.{0,16}(?:数据|任务|记录)|未查询到.{0,16}(?:数据|任务|记录)|没有.{0,12}(?:数据|任务|记录))/.test(String(value || ''));
       }
+      function speedTaskListLoading(drawer) {
+        return Array.from(drawer.querySelectorAll('.main-vmok-plugin-spin__block, .main-vmok-plugin-spin__block-mask'))
+          .some(visible);
+      }
       function emptyTaskList(drawer, table) {
-        if (table.data && taskRows(table.data).length) return false;
-        const panel = drawer.querySelector('[id$="-panel-uni_task_center"]') || drawer;
-        const labels = [panel, table.footer, ...panel.querySelectorAll(
-          '.main-vmok-plugin-page-total, .main-vmok-plugin-empty, .main-vmok-plugin-table-empty, ' +
-          '[class*="empty"], tbody td[colspan]')].filter(visible);
-        return labels.some(el => isEmptyTaskText(text(el)));
+        if (speedTaskListLoading(drawer) || (table.data && taskRows(table.data).length)) return false;
+        const marker = table.container.querySelector('.main-vmok-plugin-table__empty-wrapper');
+        return (visible(marker) && isEmptyTaskText(text(marker))) ||
+          (visible(table.header) && /共\s*0\s*条(?:任务|记录)?/.test(text(table.header)));
       }
       function taskListReady(drawer) {
+        if (speedTaskListLoading(drawer)) return false;
         const table = taskTable(drawer);
         return (table.data && taskRows(table.data).length > 0) || emptyTaskList(drawer, table);
       }
@@ -1414,7 +1419,9 @@
         if (localDay() !== run.day) { stopRun('已跨到新的一天', 'complete'); return; }
         assertIdentity();
         if (run.firstOnly) {
-          const existing = await findActiveSpeedTask();
+          let existing;
+          try { existing = await findActiveSpeedTask(); }
+          catch (error) { run.preflightFailed = true; throw error; }
           if (existing) {
             run.confirmed.push({ id: existing.id, source: 'existing' });
             stopRun('已有在投一键调速任务 ' + existing.id + '，跳过调速首轮', 'complete');
@@ -1918,10 +1925,17 @@
       window.addEventListener('pageshow', e => {
         if (e.persisted) { state.open = false; render(); timerTick(); }
       });
+      function canRetrySpeedPreflight(run) {
+        return !!run && run.firstOnly && run.status === 'stopped' && !run.pending &&
+          !run.confirmed?.length && (run.preflightFailed === true ||
+            /^(?:今天|昨天)的调控任务(?:列表刷新|数据加载)等待超时$/.test(run.reason || ''));
+      }
+
       function autoRunSummary(r) {
         return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
           planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
-          confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '', orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
+          confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '',
+          retryablePreflight: canRetrySpeedPreflight(r), orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
           reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
       }
       helperRegistry.register('speed', () => ({
@@ -6148,11 +6162,16 @@
     const label = HELPERS[name].label + '「' + cmd + '」';
     log('调用 ' + label + (args && Object.keys(args).length ? ' ' + JSON.stringify(args) : ''));
     const id = sendCommand(name, cmd, args, checkpoint);
+    let lastPhase = '';
     const end = Date.now() + timeout;
     while (Date.now() < end) {
       checkStop();
       dismissKnownPopups();
       const st = helperStatus(name);
+      if (name === 'speed' && cmd === 'startFirst' && st?.phase && st.phase !== lastPhase) {
+        lastPhase = st.phase;
+        setPhase('调速助手：' + lastPhase);
+      }
       if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running') {
         if (st.lastCmd.state === 'error') {
           const err = new Error(HELPERS[name].label + '返回：' + st.lastCmd.error);
@@ -6199,7 +6218,9 @@
           const s = helperStatus('speed');
           return s && !s.busy && s.run?.status !== 'submitting' ? s : null;
         }, '调速助手核对首轮', 15 * 60000);
-        return await speedResult(recovered, target);
+        if (!matchingTarget(recovered.run, target) || !recovered.run.retryablePreflight) return await speedResult(recovered, target);
+        log('上次在首轮提交前核对任务列表时停止，重新核对后从计划列表继续');
+        patchStep({ sub: '' });
       }
       await ensureLiveList(step.accountId, step.planId);
       await clearPopups();

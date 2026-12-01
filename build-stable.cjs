@@ -29,6 +29,97 @@ const scripts = [
   ['chase', 'qianchuan-chase-windows', '0.5.2', 'autoRunSummary', 'qc-chase-helper-root'],
 ];
 
+const androidPanelCss = `
+  .panel{left:var(--qc-android-left,12px);right:auto;top:auto;bottom:var(--qc-android-bottom,12px);
+    width:var(--qc-android-width,calc(100vw - 24px));height:auto;
+    max-height:var(--qc-android-height,calc(100dvh - 24px));transform:scale(var(--qc-android-scale,1));transform-origin:bottom left}
+  .body{min-height:0;overscroll-behavior:contain}
+  .steps li>span:last-child,.status,.log,.err{min-width:0;overflow-wrap:anywhere}
+  .steps .code{flex-basis:48px;overflow-wrap:anywhere}
+  .btn,.head button,select,.launcher{min-height:44px}
+  .head button{min-width:44px;flex-shrink:0}
+  select{font-size:16px}.eyebrow[for]{display:block}.launcher{font-size:14px;touch-action:manipulation}
+  .launcher.android{left:var(--qc-android-left,12px);bottom:var(--qc-android-bottom,12px);
+    transform:scale(var(--qc-android-scale,1));transform-origin:bottom left}
+`;
+
+const androidHelperCss = '.panel{right:var(--qc-android-right,12px);top:var(--qc-android-top,12px);' +
+  'width:var(--qc-android-width,calc(100vw - 24px));height:var(--qc-android-height,calc(100dvh - 24px));' +
+  'max-height:var(--qc-android-height,calc(100dvh - 24px));transform:scale(var(--qc-android-scale,1));' +
+  'transform-origin:top right}.body{min-height:0;overscroll-behavior:contain}';
+
+function androidViewportGeometry(view, layoutWidth, layoutHeight) {
+  const scale = Number(view?.scale) > 0 ? Number(view.scale) : 1;
+  const width = (view?.width || layoutWidth) * scale;
+  const height = (view?.height || layoutHeight) * scale;
+  const margin = Math.min(12, width / 12, height / 12);
+  const left = view?.offsetLeft || 0;
+  const top = view?.offsetTop || 0;
+  return {
+    left: left + margin / scale,
+    right: Math.max(0, layoutWidth - left - width / scale) + margin / scale,
+    top: top + margin / scale,
+    bottom: Math.max(0, layoutHeight - top - height / scale) + margin / scale,
+    width: Math.min(456, width - 2 * margin),
+    height: height - 2 * margin,
+    scale: 1 / scale,
+  };
+}
+
+function placeAndroidPanels() {
+  const geometry = androidViewportGeometry(window.visualViewport, window.innerWidth, window.innerHeight);
+  const panels = [host, ...Object.values(HELPERS).map(({ root }) => document.getElementById(root + '-bundled'))];
+  for (const panel of panels) {
+    if (!panel) continue;
+    for (const [name, value] of Object.entries(geometry)) {
+      panel.style.setProperty('--qc-android-' + name, name === 'scale' ? String(value) : value + 'px');
+    }
+  }
+}
+
+function androidChaseViewportChanged() {
+  const locked = state.viewportLock;
+  if (!locked) return false;
+  const zoom = Number(window.visualViewport?.scale) || 1;
+  // 浏览器工具栏会改变可见高度。缩放、旋转或显著改变工作区域仍需要暂停。
+  const heightDelta = Math.abs((locked.visualHeight ?? locked.height) -
+    (window.visualViewport?.height || window.innerHeight)) * zoom;
+  return locked.width !== window.innerWidth || locked.ratio !== window.devicePixelRatio ||
+    locked.screenWidth !== window.screen.width || locked.screenHeight !== window.screen.height ||
+    locked.availableWidth !== window.screen.availWidth || Math.abs((locked.zoom ?? zoom) - zoom) > 0.02 ||
+    heightDelta > 105;
+}
+
+function watchAndroidForeground() {
+  let scheduled = false;
+  const place = () => {
+    if (scheduled) return;
+    scheduled = true;
+    window.requestAnimationFrame(() => {
+      scheduled = false;
+      placeAndroidPanels();
+    });
+  };
+  const resume = () => {
+    if (document.hidden) return;
+    accountTabs.sync();
+    if (!looping) claimRunIfMine();
+  };
+  window.addEventListener('resize', place);
+  window.addEventListener('pageshow', place);
+  window.visualViewport?.addEventListener('resize', place);
+  window.visualViewport?.addEventListener('scroll', place);
+  document.addEventListener('visibilitychange', resume);
+  window.addEventListener('focus', resume);
+  placeAndroidPanels();
+}
+
+function androidMayStart() {
+  if (TAB && typeof GM_openInTab === 'function' && typeof navigator.locks?.request === 'function') return true;
+  alert('当前安卓浏览器缺少油猴标签页接口或跨页运行锁。请在支持 Tampermonkey 的安卓浏览器中打开。');
+  return false;
+}
+
 function source(directory, stem, currentVersion) {
   const candidates = [stem + '.user.js', stem.replace(/-windows$/, '') + '-v' + currentVersion + '.user.js',
     stem + '-v' + currentVersion + '.user.js'];
@@ -608,7 +699,7 @@ function adaptChaseHelper(text) {
   return text;
 }
 
-function packageHelper(directory, [name, stem, currentVersion, nextFunction, root]) {
+function packageHelper(directory, [name, stem, currentVersion, nextFunction, root], android) {
   let text = source(directory, stem, currentVersion);
   if (!text.includes('// @version      ' + currentVersion)) throw new Error('Unexpected helper version: ' + stem);
   const start = text.indexOf('(function () {');
@@ -624,11 +715,60 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
   if (name === 'speed') text = adaptSpeedHelper(text);
   if (name === 'governor') text = adaptGovernorHelper(text);
   if (name === 'chase') text = adaptChaseHelper(text);
+  if (android) {
+    const styles = name === 'chase' ? "'</style>'," : '</style>`';
+    const override = name === 'chase' ? "'" + androidHelperCss + "',\n      '</style>'," :
+      androidHelperCss + '\n    </style>`';
+    text = replaceOnce(text, styles, override);
+    if (name === 'chase') {
+      text = replaceRange(text, '  function viewportChanged() {', '  function assertViewport() {',
+        androidChaseViewportChanged.toString().replace('function androidChaseViewportChanged(', 'function viewportChanged(')
+          .split('\n').map(line => '  ' + line).join('\n') + '\n\n');
+      text = replaceOnce(text, '      width: window.innerWidth,\n      height: window.innerHeight,',
+        '      width: window.innerWidth,\n      height: window.innerHeight,\n' +
+        '      visualHeight: window.visualViewport?.height || window.innerHeight,\n' +
+        '      zoom: Number(window.visualViewport?.scale) || 1,');
+    }
+  }
   return "    mountWithPrivateStorage('" + name + "', function (GM_getValue, GM_setValue, sessionStorage) {" +
     text.split('\n').map((line, i) => i && line ? '    ' + line : line).join('\n') + '    });';
 }
 
-function build(directory) {
+function adaptAndroid(text) {
+  text = replaceOnce(text, '// @name         千川总控（一键串联调速/调控/追投）', '// @name         千川总控（安卓）');
+  text = replaceOnce(text, '// @namespace    local.qianchuan.orchestrator', '// @namespace    local.qianchuan.orchestrator.android');
+  text = text.replaceAll('/qianchuan-orchestrator-stable-windows.user.js', '/qianchuan-orchestrator-stable-android.user.js');
+  text = replaceOnce(text, "const RUN_KEY = 'qc-orch-stable-run-v1';", "const RUN_KEY = 'qc-orch-android-run-v1';");
+  text = replaceOnce(text, "const TAB_KEY = 'qc-orch-stable-tab-v1';", "const TAB_KEY = 'qc-orch-android-tab-v1';");
+  text = replaceOnce(text, "'qc-stable-helper:' + name + ':'", "'qc-android-helper:' + name + ':'");
+  text = replaceOnce(text, "  const LAUNCHER_KEY = 'qc-orch-launcher-v1';\n", '');
+  text = replaceOnce(text, ', launcherBottom: Number(GM_getValue(LAUNCHER_KEY, 24)) || 24', '');
+  text = replaceOnce(text, 'z-index:2147483645;inset:0;pointer-events:none', 'z-index:2147483647;inset:0;pointer-events:none');
+  text = replaceOnce(text, '  </style>`;\n\n  function render()', androidPanelCss + '  </style>`;\n\n  function render()');
+  text = replaceOnce(text, 'class="launcher ${launcherClass}" id="launch"',
+    'class="launcher android ${launcherClass}" id="launch" aria-label="展开千川总控"');
+  text = replaceOnce(text, ';bottom:${ui.launcherBottom}px', '');
+  text = replaceOnce(text, '<small>v${VERSION} · 只做导航和调用助手', '<small>安卓 v${VERSION} · 只做导航和调用助手');
+
+  const functions = [androidViewportGeometry, placeAndroidPanels, watchAndroidForeground, androidMayStart]
+    .map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : '').join('\n'));
+  text = replaceOnce(text, '  function startHere() {', functions.join('\n\n') + '\n\n  function startHere() {\n' +
+    '    if (!androidMayStart()) return;');
+  text = replaceOnce(text, '  function startFromArk() {', '  function startFromArk() {\n    if (!androidMayStart()) return;');
+  text = replaceOnce(text, '  async function mainLoop(takeOver = false, lockHeld = false, manual = false) {\n    if (location.origin !== QC || !TAB) return;',
+    '  async function mainLoop(takeOver = false, lockHeld = false, manual = false) {\n' +
+    '    if (location.origin !== QC || !TAB || document.hidden) return;');
+  text = replaceOnce(text, "      while (true) {\n        let run = loadRun();",
+    "      while (!document.hidden) {\n        let run = loadRun();");
+  text = replaceOnce(text, "  function claimRunIfMine() {\n    if (location.origin !== QC || !TAB) return;",
+    "  function claimRunIfMine() {\n    if (location.origin !== QC || !TAB || document.hidden) return;");
+  text = replaceOnce(text, " : '等待新打开的千川标签页接管…'",
+    " : run.tabTransfer ? '等待关闭原工作页并切户。如页面停在这里，切回启动总控的标签页即可继续。' : '等待新打开的千川标签页接管…'");
+  return replaceOnce(text, "  accountTabs.sync();\n  let lastSeen = '';",
+    "  accountTabs.sync();\n  watchAndroidForeground();\n  let lastSeen = '';");
+}
+
+function build(directory, { android = false } = {}) {
   let text = source(directory, 'qianchuan-orchestrator-windows', '0.2.0');
   text = replaceOnce(text, '// @version      0.2.0', '// @version      ' + version);
   text = replaceOnce(text, "const VERSION = '0.2.0';", "const VERSION = '" + version + "';");
@@ -678,7 +818,8 @@ function build(directory) {
     "    style.id = 'qc-bundled-visibility';\n" +
     "    style.textContent = Object.values(HELPERS).map(({root}) => 'html:has(#' + root + ') #' + root + '-bundled{display:none!important}').join('\\n');\n" +
     '    document.documentElement.appendChild(style);\n' +
-    scripts.map(helper => packageHelper(directory, helper)).join('\n\n') + '\n' +
+    scripts.map(helper => packageHelper(directory, helper, android)).join('\n\n') + '\n' +
+    (android ? '    placeAndroidPanels();\n' : '') +
     '  }\n\n' +
     '  function helperStatus(name) {\n' +
     '    return helperRegistry.read(name);\n' +
@@ -890,13 +1031,18 @@ function build(directory) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
+  if (android) text = adaptAndroid(text);
   return text;
 }
 
 if (require.main === module) {
-  const directory = process.argv[2] ? path.resolve(process.argv[2]) : __dirname;
-  const output = path.join(directory, 'qianchuan-orchestrator-stable-windows.user.js');
-  fs.writeFileSync(output, build(directory));
+  const args = process.argv.slice(2);
+  const android = args.includes('--android');
+  const input = args.find(arg => arg !== '--android');
+  const directory = input ? path.resolve(input) : __dirname;
+  const output = path.join(directory, android ? 'qianchuan-orchestrator-stable-android.user.js' :
+    'qianchuan-orchestrator-stable-windows.user.js');
+  fs.writeFileSync(output, build(directory, { android }));
   console.log(output);
 }
 

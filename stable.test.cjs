@@ -9,15 +9,21 @@ const { randomUUID } = require('node:crypto');
 const { build } = require('./build-stable.cjs');
 
 const script = build(__dirname);
-const mockScript = script.replace(/\}\)\(\);\s*$/,
+const androidScript = build(__dirname, { android: true });
+const withFixture = source => source.replace(/\}\)\(\);\s*$/,
   '\n  globalThis.testApi = { waitHelper, sendCommand, loadRun, saveRun, newRun, queueAccountTab, standalonePreflight, belongsToHandoff, TAB };\n})();\n');
 
-function runPage(url, existing = [], { deferClose = false, values, sessionValues, pageText = '' } = {}) {
+function runPage(url, existing = [], options = {}) {
+  const { deferClose = false, values, sessionValues, pageText = '', android = false,
+    hidden = false, locks = true, view = null } = options;
   const nodes = new Map(existing.map(({ id, busy = false }) => [id, {
     id,
     shadowRoot: { getElementById: key => key === 'stop' ? { disabled: !busy } : null },
   }]));
   const listeners = new Map();
+  const windowListeners = new Map();
+  const scheduled = [];
+  const metrics = new Map();
   const session = sessionValues || new Map();
   const db = values || new Map();
   const opened = [];
@@ -48,6 +54,7 @@ function runPage(url, existing = [], { deferClose = false, values, sessionValues
   const context = vm.createContext({
     location: new URL(url),
     document: {
+      hidden,
       body: root,
       documentElement: root,
       querySelector: none,
@@ -55,7 +62,7 @@ function runPage(url, existing = [], { deferClose = false, values, sessionValues
       addEventListener: (name, listener) => listeners.set(name, listener),
       getElementById: id => nodes.get(id),
       createElement: () => ({
-        style: {},
+        style: { setProperty: (key, value) => metrics.set(key, value) },
         attachShadow() { return (this.shadowRoot = createShadow()); },
       }),
     },
@@ -64,10 +71,15 @@ function runPage(url, existing = [], { deferClose = false, values, sessionValues
       setItem: (key, value) => session.set(key, String(value)),
       removeItem: key => session.delete(key),
     },
-    window: { addEventListener: ignored },
+    window: {
+      innerWidth: 980, innerHeight: 1600, visualViewport: view,
+      addEventListener: (name, callback) => windowListeners.set(name, callback),
+      requestAnimationFrame: callback => callback(),
+    },
+    navigator: { locks: locks ? { request: ignored } : undefined },
     addEventListener: ignored,
     setInterval: ignored,
-    setTimeout: ignored,
+    setTimeout: (_fn, ms) => scheduled.push(ms),
     crypto: { randomUUID },
     console: { error: (...args) => errors.push(args.map(String).join(' ')) },
     alert: message => alerts.push(message),
@@ -102,8 +114,9 @@ function runPage(url, existing = [], { deferClose = false, values, sessionValues
     URLSearchParams,
   });
   context.window.top = context.window.self = context.window;
-  vm.runInContext(mockScript, context);
-  return { ...context.testApi, nodes, session, db, opened, closed, tabs, events, alerts, errors, listeners };
+  vm.runInContext(withFixture(android ? androidScript : script), context);
+  return { ...context.testApi, nodes, session, db, opened, closed, tabs, events, alerts, errors,
+    listeners, windowListeners, scheduled, metrics, document: context.document };
 }
 
 test('the stable package matches its source build and contains a single userscript header', () => {
@@ -113,6 +126,15 @@ test('the stable package matches its source build and contains a single userscri
   assert.match(script, /^\/\/ @version\s+0\.2\.10$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
+});
+
+test('the Android installer has its own namespace and keeps the Windows build intact', () => {
+  const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
+  assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
+  assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
+  assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
+  assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
+  assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
 });
 
 test('on Ark, the installed script can start a dry run with the stable GM APIs only', () => {
@@ -186,6 +208,113 @@ test('every step is selectable from Ark and Qianchuan, including another account
     assert.equal(new URL(page.opened[0]).searchParams.get('accountId'), '1848833559624839');
     assert.equal(page.closed.length, 0);
   }
+});
+
+test('Android keeps thirty-eight steps and can open the selected late account', () => {
+  const page = runPage(arkUrl, [], { android: true });
+  const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
+  const steps = page.newRun(0, '', true).steps;
+  assert.equal(steps.length, 38);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.10/);
+  assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
+  const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
+  shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
+  shadow.getElementById('start-ark').onclick();
+  shadow.getElementById('confirm-start').onclick({ isTrusted: true });
+  const run = page.loadRun();
+  assert.equal(run.idx, index);
+  assert.equal(run.dryRun, true);
+  assert.equal(new URL(page.opened[0]).searchParams.get('accountId'), '1802095151281444');
+  assert.ok(page.db.has('qc-orch-android-run-v1'));
+});
+
+test('Android resumes the owned foreground tab and stops early when the browser lacks Web Locks', () => {
+  const url = 'https://qianchuan.jinritemai.com/overall-prom?aavid=' + firstAccount;
+  const launcher = runPage(url, [], { android: true });
+  launcher.saveRun(launcher.newRun(1, launcher.TAB, true));
+  const page = runPage(url, [], { android: true, hidden: true, values: launcher.db, sessionValues: launcher.session });
+  assert.equal(page.scheduled.length, 0);
+  page.document.hidden = false;
+  page.listeners.get('visibilitychange')();
+  assert.deepEqual(page.scheduled, [1500]);
+  const unsupported = runPage(arkUrl, [], { android: true, locks: false });
+  unsupported.nodes.get('qc-orchestrator-root').shadowRoot.getElementById('confirm-start').onclick({ isTrusted: true });
+  assert.equal(unsupported.opened.length, 0);
+  assert.equal(unsupported.loadRun(), null);
+  assert.match(unsupported.alerts[0], /跨页运行锁/);
+});
+
+test('bringing the Android launcher forward processes a missed account switch and closes in order', () => {
+  const page = runPage(arkUrl, [], { android: true, deferClose: true });
+  const run = page.newRun(0, '', true);
+  page.queueAccountTab(run, firstAccount);
+  page.saveRun(run);
+  const next = page.loadRun();
+  next.idx = next.steps.findIndex(step => step.accountId === secondAccount);
+  page.queueAccountTab(next, secondAccount);
+  page.db.set('qc-orch-android-run-v1', next);
+  const [firstUrl] = page.opened;
+  assert.deepEqual(page.events, ['open:' + firstUrl]);
+  page.windowListeners.get('focus')();
+  assert.equal(page.events.at(-1), 'close-request:' + firstUrl);
+  assert.equal(page.opened.length, 1);
+  page.tabs[0].completeClose();
+  assert.equal(new URL(page.opened[1]).searchParams.get('accountId'), secondAccount);
+  assert.equal(page.events.at(-2), 'closed:' + firstUrl);
+});
+
+test('Android bundles the same three helpers and rejects their write commands in dry runs', async () => {
+  const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=' + firstAccount, [], { android: true });
+  page.saveRun(page.newRun(1, page.TAB, true));
+  for (const [name, command] of [['speed', 'startFirst'], ['governor', 'execute'], ['chase', 'start']]) {
+    assert.equal((await page.waitHelper(name)).busy, false);
+    assert.throws(() => page.sendCommand(name, command, {}, {}), /当前运行模式或页面身份不允许提交/);
+  }
+  assert.equal(page.errors.length, 0);
+});
+
+test('Android layouts fit a desktop-mode phone, a tablet and a zoomed visual viewport', () => {
+  const begin = androidScript.indexOf('function androidViewportGeometry(');
+  const end = androidScript.indexOf('function placeAndroidPanels(', begin);
+  const geometry = vm.runInNewContext(androidScript.slice(begin, end) + 'androidViewportGeometry;');
+  for (const view of [
+    { width: 980, height: 1480, scale: 0.367, offsetTop: 0, offsetLeft: 0 },
+    { width: 900, height: 600, scale: 1, offsetTop: 0, offsetLeft: 0 },
+    { width: 290, height: 530, scale: 1.35, offsetTop: 105, offsetLeft: 42 },
+    { width: 320, height: 240, scale: 1, offsetTop: 300, offsetLeft: 50 },
+  ]) {
+    const panel = geometry(view, 980, 1600);
+    assert.ok(panel.left >= view.offsetLeft);
+    assert.ok(panel.left + panel.width * panel.scale <= view.offsetLeft + view.width);
+    assert.ok(1600 - panel.bottom <= view.offsetTop + view.height);
+    assert.ok(1600 - panel.bottom - panel.height * panel.scale >= view.offsetTop - 0.01);
+    assert.ok(panel.width <= 456);
+  }
+  const page = runPage(arkUrl, [], { android: true });
+  assert.equal(page.metrics.get('--qc-android-width'), '456px');
+  assert.match(page.nodes.get('qc-orchestrator-root').shadowRoot.innerHTML, /transform-origin:bottom left/);
+});
+
+test('Android chase tolerates toolbar height changes and still detects rotation and zoom', () => {
+  const begin = androidScript.indexOf('function viewportChanged()');
+  const end = androidScript.indexOf('function assertViewport()', begin);
+  const window = {
+    visualViewport: { scale: 1, height: 730 }, innerWidth: 400, innerHeight: 780, devicePixelRatio: 2,
+    screen: { width: 400, height: 800, availWidth: 400 },
+  };
+  const state = { viewportLock: { width: 400, height: 780, visualHeight: 730, zoom: 1, ratio: 2,
+    screenWidth: 400, screenHeight: 800, availableWidth: 400 } };
+  const changed = vm.runInNewContext(androidScript.slice(begin, end) + 'viewportChanged;', { state, window });
+  window.visualViewport.height = 685;
+  assert.equal(changed(), false);
+  window.visualViewport.height = 480;
+  assert.equal(changed(), true);
+  window.visualViewport.height = 730;
+  window.visualViewport.scale = 1.2;
+  assert.equal(changed(), true);
+  window.visualViewport.scale = 1;
+  window.screen.width = 800;
+  assert.equal(changed(), true);
 });
 
 test('the second account repeats live steps and includes just the two specified product plans in order', () => {

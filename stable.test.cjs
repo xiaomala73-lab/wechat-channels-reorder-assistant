@@ -83,7 +83,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.3$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.4$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -164,6 +164,66 @@ test('an already running manual assistant blocks overlap only while it is busy',
   assert.ok(page.nodes.has('qc-chase-helper-root'));
 });
 
+test('the visible speed table recognizes zero tasks only after its loading overlay clears', () => {
+  const start = script.indexOf('function taskTable(drawer)');
+  const end = script.indexOf('function taskRows(data)', start);
+  assert.ok(start >= 0 && end > start);
+  let loading = true;
+  let headerText = '调控预算(元) 创建时间 共0条任务';
+  let emptyMarker = { content: '哎呀, 暂无数据' };
+  const unrelated = { content: '暂无数据' };
+  const container = {
+    contains: node => node === header,
+    querySelector: selector => selector === '.main-vmok-plugin-table__empty-wrapper' ? emptyMarker : null,
+  };
+  const header = {
+    get content() { return headerText; },
+    closest: selector => selector === '.main-vmok-plugin-table__container' ? container : null,
+    querySelector: () => null,
+  };
+  const checked = { content: '一键调速', className: '--checked' };
+  const drawer = {
+    contains: element => element === container,
+    querySelector: selector => selector.includes('aria-selected') ? {} : null,
+    querySelectorAll: selector => selector.includes('radio-group-item') ? [checked] :
+      selector.includes('table.main-vmok-plugin-table') ? [header] :
+      selector.includes('spin__block') && loading ? [{}] :
+      selector.includes('empty-wrapper') ? [unrelated] : [],
+  };
+  const ready = vm.runInNewContext(script.slice(start, end) + '\ntaskListReady;', {
+    visible: node => !!node,
+    text: node => node?.content || '',
+    taskRows: () => [],
+    one: items => {
+      assert.equal(items.length, 1);
+      return items[0];
+    },
+  });
+  assert.equal(ready(drawer), false);
+  loading = false;
+  assert.equal(ready(drawer), true);
+  emptyMarker = null;
+  assert.equal(ready(drawer), true);
+  headerText = '调控预算(元) 创建时间';
+  assert.equal(ready(drawer), false);
+});
+
+test('only a provable pre-submit failure is eligible for speed retry', () => {
+  const start = script.indexOf('function canRetrySpeedPreflight(');
+  const end = script.indexOf('function autoRunSummary(', start);
+  assert.ok(start >= 0 && end > start);
+  const canRetry = vm.runInNewContext(script.slice(start, end) + '\ncanRetrySpeedPreflight;');
+  const failure = {
+    firstOnly: true, status: 'stopped', pending: null, confirmed: [],
+    reason: '今天的调控任务列表刷新等待超时',
+  };
+  assert.equal(canRetry(failure), true);
+  assert.equal(canRetry({ ...failure, reason: '未定位到一键调速任务表', preflightFailed: true }), true);
+  assert.equal(canRetry({ ...failure, reason: '已提交但平台响应超时' }), false);
+  assert.equal(canRetry({ ...failure, status: 'needs_review', pending: { name: 'possibly-submitted' } }), false);
+  assert.equal(canRetry({ ...failure, confirmed: [{ id: 'verified-task' }] }), false);
+});
+
 test('a standalone speed scheduler keeps its original tab when the total continues', async () => {
   const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939',
     [{ id: 'qc-live-speed-scheduler-root', busy: true }]);
@@ -241,4 +301,74 @@ test('a matching active speed task in dry run is marked skipped and the next ste
   assert.match(speed.note, /123456789/);
   assert.equal(next.note, 'next step reached');
   assert.equal(run.status, 'done');
+});
+
+test('a saved preflight failure can continue from step one without retrying an ambiguous submit', async () => {
+  const from = script.indexOf('  const STEPS = {');
+  const to = script.indexOf('  async function openChasePage(', from);
+  assert.ok(from >= 0 && to > from);
+  const step = { sub: 'started' };
+  const checkpoints = [], calls = [];
+  const record = { orchestrationId: 'old', retryablePreflight: true };
+  const state = { run: record };
+  const context = {
+    operationContext: () => ({ id: 'old' }),
+    matchingTarget: (run, target) => run?.orchestrationId === target.id,
+    waitHelper: async () => state,
+    waitFor: async probe => probe(),
+    helperStatus: () => state,
+    log() {},
+    patchStep: change => checkpoints.push(change.sub),
+    ensureLiveList: async () => calls.push('plan-list'),
+    clearPopups: async () => {},
+    isDry: () => false,
+    helperCall: async (_helper, cmd) => {
+      calls.push(cmd);
+      return { status: state };
+    },
+    speedResult: async () => ({ note: 'verified' }),
+  };
+  const speed = vm.runInNewContext(script.slice(from, to) + '\nSTEPS.speed;', context);
+  assert.match((await speed(step)).note, /verified/);
+  assert.deepEqual(checkpoints, ['']);
+  assert.deepEqual(calls, ['plan-list', 'lock', 'startFirst']);
+  record.retryablePreflight = false;
+  calls.length = 0;
+  checkpoints.length = 0;
+  await speed(step);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(checkpoints, []);
+});
+
+test('creation follows the independent helper path from the list plus for the locked plan', async () => {
+  const start = script.indexOf('function openCreateModal()');
+  const end = script.indexOf('function taskName(', start);
+  assert.ok(start > 0 && end > start);
+  const order = [];
+  const plus = { action: 'speed-create' };
+  const modal = { dialog: 'new speed task' };
+  const surface = {
+    querySelector: () => plus,
+    querySelectorAll: () => [plus],
+  };
+  const row = {
+    querySelectorAll: () => [
+      { words: '一键调速', closest: () => surface },
+      { words: '素材/人群追投', closest: () => assert.fail('wrong task surface') },
+    ],
+  };
+  const open = vm.runInNewContext('async ' + script.slice(start, end) + '\nopenCreateModal;', {
+    closeTasks: async () => { order.push('return-to-list'); },
+    phase() {},
+    assertIdentity: () => ({ row }),
+    text: element => element.words,
+    wait: async probe => probe(),
+    click: async target => {
+      assert.equal(target(), plus);
+      order.push('click-locked-plan-plus');
+    },
+    createModal: () => modal,
+  });
+  assert.equal(await open(), modal);
+  assert.deepEqual(order, ['return-to-list', 'click-locked-plan-plus']);
 });

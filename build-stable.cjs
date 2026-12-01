@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.3';
+const version = '0.2.4';
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
@@ -179,7 +179,35 @@ async function findActiveSpeedTask() {
   return null;
 }
 
+function canRetrySpeedPreflight(run) {
+  return !!run && run.firstOnly && run.status === 'stopped' && !run.pending &&
+    !run.confirmed?.length && (run.preflightFailed === true ||
+      /^(?:今天|昨天)的调控任务(?:列表刷新|数据加载)等待超时$/.test(run.reason || ''));
+}
+
+function speedTaskListLoading(drawer) {
+  return Array.from(drawer.querySelectorAll('.main-vmok-plugin-spin__block, .main-vmok-plugin-spin__block-mask'))
+    .some(visible);
+}
+
+function speedTaskListIsEmpty(drawer, table) {
+  if (speedTaskListLoading(drawer) || (table.data && taskRows(table.data).length)) return false;
+  const marker = table.container.querySelector('.main-vmok-plugin-table__empty-wrapper');
+  return (visible(marker) && isEmptyTaskText(text(marker))) ||
+    (visible(table.header) && /共\s*0\s*条(?:任务|记录)?/.test(text(table.header)));
+}
+
 function adaptSpeedHelper(text) {
+  text = replaceOnce(text, "    const data = tables.find(t => t.querySelector('tbody tr.main-vmok-plugin-tr'));",
+    "    const container = header.closest('.main-vmok-plugin-table__container');\n" +
+    "    if (!container || !drawer.contains(container)) throw new Error('未定位到一键调速任务表');\n" +
+    "    const data = tables.find(t => container.contains(t) && t.querySelector('tbody tr.main-vmok-plugin-tr'));" );
+  text = replaceOnce(text, '    return { data, footer };', '    return { data, footer, header, container };');
+  const helperSource = fn => fn.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceRange(text, '  function emptyTaskList(drawer, table) {', '  function taskListReady(drawer) {',
+    helperSource(speedTaskListLoading) + '\n' + helperSource(speedTaskListIsEmpty).replace('speedTaskListIsEmpty(', 'emptyTaskList(') + '\n');
+  text = replaceOnce(text, '  function taskListReady(drawer) {\n    const table = taskTable(drawer);',
+    '  function taskListReady(drawer) {\n    if (speedTaskListLoading(drawer)) return false;\n    const table = taskTable(drawer);');
   text = replaceOnce(text, 'async function applyTodayFilter(drawer) {\n    const today = localDay(), selected = taskDateRange(drawer);',
     "async function applyTodayFilter(drawer, today = localDay(), shortcutLabel = '今天') {\n    const selected = taskDateRange(drawer);");
   text = replaceOnce(text, ".filter(x => text(x) === '今天'), '日期选择器“今天”快捷项');",
@@ -208,11 +236,13 @@ function adaptSpeedHelper(text) {
     "$1if (shortcutLabel !== '今天') await applyTodayFilter(drawer);\n$1await closeTasks();") + text.slice(scanEnd);
   text = replaceOnce(text, "'按今天筛选后仍出现其他创建日期的任务，无法确认当日预算'",
     "'按' + shortcutLabel + '筛选后仍出现其他创建日期的任务，无法核对任务列表'");
-  const scan = findActiveSpeedTask.toString().split('\n').map(line => '  ' + line).join('\n');
-  text = replaceOnce(text, '  async function submitOnce(directFirst = false) {', scan + '\n\n  async function submitOnce(directFirst = false) {');
+  text = replaceOnce(text, '  async function submitOnce(directFirst = false) {',
+    helperSource(findActiveSpeedTask) + '\n\n  async function submitOnce(directFirst = false) {');
   text = replaceOnce(text, '    const firstKey = firstSubmitKey(run);',
     "    if (run.firstOnly) {\n" +
-    "      const existing = await findActiveSpeedTask();\n" +
+    "      let existing;\n" +
+    "      try { existing = await findActiveSpeedTask(); }\n" +
+    "      catch (error) { run.preflightFailed = true; throw error; }\n" +
     "      if (existing) {\n" +
     "        run.confirmed.push({ id: existing.id, source: 'existing' });\n" +
     "        stopRun('已有在投一键调速任务 ' + existing.id + '，跳过调速首轮', 'complete');\n" +
@@ -220,8 +250,11 @@ function adaptSpeedHelper(text) {
     "      }\n" +
     "    }\n" +
     '    const firstKey = firstSubmitKey(run);');
+  text = replaceOnce(text, '  function autoRunSummary(r) {',
+    helperSource(canRetrySpeedPreflight) + '\n\n  function autoRunSummary(r) {');
   text = replaceOnce(text, 'confirmed: (r.confirmed || []).length, orchestrationId:',
-    "confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '', orchestrationId:");
+    "confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '',\n" +
+    '      retryablePreflight: canRetrySpeedPreflight(r), orchestrationId:');
   text = replaceOnce(text, '    inspect: () => readCfg(),',
     "    inspectActive: async () => ({ taskId: (await findActiveSpeedTask())?.id || '' }),\n" +
     '    inspect: () => readCfg(),');
@@ -307,6 +340,16 @@ function build(directory) {
     "          run.tab = TAB;\n          delete run.handoff;\n          runLog(run, '在当前千川标签页接管流程');");
   text = replaceOnce(text, 'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === run.accountId && TAB) {',
     'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) && TAB && belongsToHandoff(run)) {');
+  text = replaceOnce(text, '        return await speedResult(recovered, target);',
+    "        if (!matchingTarget(recovered.run, target) || !recovered.run.retryablePreflight) return await speedResult(recovered, target);\n" +
+    "        log('上次在首轮提交前核对任务列表时停止，重新核对后从计划列表继续');\n" +
+    "        patchStep({ sub: '' });");
+  text = replaceOnce(text, '    const id = sendCommand(name, cmd, args, checkpoint);\n    const end =',
+    "    const id = sendCommand(name, cmd, args, checkpoint);\n    let lastPhase = '';\n    const end =");
+  text = replaceOnce(text, "      if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running') {",
+    "      if (name === 'speed' && cmd === 'startFirst' && st?.phase && st.phase !== lastPhase) {\n" +
+    "        lastPhase = st.phase;\n        setPhase('调速助手：' + lastPhase);\n      }\n" +
+    "      if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running') {");
   text = replaceOnce(text, "        const { result } = await helperCall('speed', 'inspect', {}, 10000);",
     "        const { result: active } = await helperCall('speed', 'inspectActive', {}, 5 * 60000);\n" +
     "        if (active.taskId) {\n" +

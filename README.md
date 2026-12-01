@@ -4,11 +4,11 @@
 
 ## 安装与订阅
 
-**Windows 正式版安装入口** · [千川总控 v0.2.3（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.4（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
 此版兼容桌面 Tampermonkey 5.5.1。三个独立助手可以保持启用，并且可在总控完成或暂停后单独执行。总控遇到当前标签页已有独立调速运行时，会在新标签页继续。安装后刷新方舟和千川，首次运行保留「演练模式」。
 
-调速首轮前只读核对目标直播计划今天和昨天的任务。已有在投的一键调速任务时，记录任务 ID 并跳过该步骤，继续后续流程。
+调速首轮前只读核对目标直播计划今天和昨天的任务。已有在投的一键调速任务时，记录任务 ID 并跳过该步骤，继续后续流程。 列表确认无在投任务后，按独立助手的路径返回直播计划列表，从目标计划行的「一键调速 +」进入。提交前核对超时可用「检查并继续」重查。
 
 下表中的 v0.2.0 是分体版，需要桌面 Tampermonkey 5.6 和三个配套助手。
 

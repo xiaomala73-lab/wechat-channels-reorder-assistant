@@ -10,25 +10,27 @@ const { build } = require('./build-stable.cjs');
 
 const script = build(__dirname);
 const mockScript = script.replace(/\}\)\(\);\s*$/,
-  '\n  globalThis.testApi = { waitHelper, sendCommand, loadRun, saveRun, newRun, standalonePreflight, belongsToHandoff, TAB };\n})();\n');
+  '\n  globalThis.testApi = { waitHelper, sendCommand, loadRun, saveRun, newRun, queueAccountTab, standalonePreflight, belongsToHandoff, TAB };\n})();\n');
 
-function runPage(url, existing = []) {
+function runPage(url, existing = [], { deferClose = false, values, sessionValues, pageText = '' } = {}) {
   const nodes = new Map(existing.map(({ id, busy = false }) => [id, {
     id,
     shadowRoot: { getElementById: key => key === 'stop' ? { disabled: !busy } : null },
   }]));
   const listeners = new Map();
-  const session = new Map();
-  const db = new Map();
+  const session = sessionValues || new Map();
+  const db = values || new Map();
   const opened = [];
   const closed = [];
+  const tabs = [];
+  const events = [];
   const valueListeners = new Map();
   const alerts = [];
   const errors = [];
   const ignored = () => {};
   const none = () => null;
   const empty = () => [];
-  const root = { appendChild: element => nodes.set(element.id, element) };
+  const root = { innerText: pageText, appendChild: element => nodes.set(element.id, element) };
 
   function createShadow() {
     const controls = new Map();
@@ -78,7 +80,22 @@ function runPage(url, existing = []) {
     GM_addValueChangeListener: (key, listener) => valueListeners.set(key, listener),
     GM_openInTab(url) {
       opened.push(url);
-      return { close: () => closed.push(url) };
+      events.push('open:' + url);
+      const tab = {
+        closed: false,
+        close() {
+          events.push('close-request:' + url);
+          if (!deferClose) tab.completeClose();
+        },
+        completeClose() {
+          tab.closed = true;
+          closed.push(url);
+          events.push('closed:' + url);
+          tab.onclose?.();
+        },
+      };
+      tabs.push(tab);
+      return tab;
     },
     GM_setClipboard: ignored,
     URL,
@@ -86,14 +103,14 @@ function runPage(url, existing = []) {
   });
   context.window.top = context.window.self = context.window;
   vm.runInContext(mockScript, context);
-  return { ...context.testApi, nodes, session, db, opened, closed, alerts, errors, listeners };
+  return { ...context.testApi, nodes, session, db, opened, closed, tabs, events, alerts, errors, listeners };
 }
 
 test('the stable package matches its source build and contains a single userscript header', () => {
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.7$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.8$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -129,6 +146,116 @@ test('a completed run started in a manually opened account tab leaves it open', 
   const run = page.newRun(1, page.TAB, true);
   page.saveRun({ ...run, status: 'done', idx: run.steps.length });
   assert.deepEqual(page.closed, []);
+});
+
+const firstAccount = '1835686976036939';
+const secondAccount = '1784966466243595';
+const arkUrl = 'https://agent.oceanengine.com/agent/bidding/bidding-adv';
+
+test('the second account repeats live steps and includes just the two specified product plans in order', () => {
+  const page = runPage(arkUrl);
+  const run = page.newRun(0, '', true);
+  const steps = run.steps.filter(step => step.accountId === secondAccount);
+  assert.deepEqual(Array.from(steps, ({ kind, planId }) => kind + (planId ? ':' + planId : '')), [
+    'enter', 'speed:1832698106712151', 'gov:1832698106712151', 'gov:1832698106712151', 'chase:1832698106712151',
+    'gov:1832698672535955', 'chase:1832698672535955',
+    'gov:1832698376359401', 'chase:1832698376359401', 'finish',
+  ]);
+  assert.equal(run.steps.find(step => step.kind === 'finish').accountId, firstAccount);
+});
+
+test('a completed account waits for actual closure before the next account opens', async () => {
+  const page = runPage(arkUrl, [], { deferClose: true });
+  let run = page.newRun(0, '', true);
+  page.queueAccountTab(run, firstAccount);
+  page.saveRun(run);
+  run = page.loadRun();
+  run.tab = 'first-work-tab';
+  run.idx = run.steps.findIndex(step => step.kind === 'finish');
+  page.saveRun(run);
+  const from = script.indexOf('  let looping = false;');
+  const to = script.indexOf('  function claimRunIfMine()', from);
+  const loop = vm.runInNewContext(script.slice(from, to) + '\nmainLoop;', {
+    QC: 'fixture', location: { origin: 'fixture' }, TAB: 'first-work-tab',
+    currentExecution: null,
+    loadRun: page.loadRun, saveRun: page.saveRun, checkStop: page.loadRun,
+    runLog() {}, render() {}, setInterval() {}, clearInterval() {},
+    async waitPageSettled() {}, async standalonePreflight() { return true; },
+    accountTabs: { sync() {} },
+    queueAccountTab: page.queueAccountTab,
+    STEPS: { finish: async () => ({ note: 'finished first account' }) },
+  });
+  await loop(false, true);
+  const pending = page.loadRun();
+  assert.equal(pending.steps[pending.idx - 1].status, 'done');
+  assert.equal(pending.steps[pending.idx].kind, 'enter');
+  assert.equal(pending.steps[pending.idx].accountId, secondAccount);
+  assert.equal(pending.tab, '');
+  assert.equal(pending.claimUntil, 0);
+  const [firstUrl] = page.opened;
+  assert.deepEqual(page.events, ['open:' + firstUrl, 'close-request:' + firstUrl]);
+  page.saveRun(pending);
+  assert.equal(page.opened.length, 1);
+  page.tabs[0].completeClose();
+  const secondUrl = page.opened[1];
+  assert.equal(new URL(secondUrl).searchParams.get('accountId'), secondAccount);
+  assert.deepEqual(page.events, ['open:' + firstUrl, 'close-request:' + firstUrl, 'closed:' + firstUrl, 'open:' + secondUrl]);
+  const second = page.loadRun();
+  assert.equal(second.tabTransfer, undefined);
+  assert.equal(second.id, run.id);
+  assert.equal(second.dryRun, true);
+  assert.equal(second.steps[second.idx - 1].note, 'finished first account');
+  second.status = 'done';
+  second.idx = second.steps.length;
+  page.saveRun(second);
+  assert.equal(page.events.at(-1), 'close-request:' + secondUrl);
+  page.tabs[1].completeClose();
+  assert.deepEqual(page.closed, page.opened);
+});
+
+test('a transfer interrupted by reloading the opener remains at the second account', () => {
+  const page = runPage(arkUrl);
+  const run = page.newRun(0, '', true);
+  page.queueAccountTab(run, firstAccount);
+  page.saveRun(run);
+  const pending = page.loadRun();
+  pending.idx = pending.steps.findIndex(step => step.accountId === secondAccount);
+  pending.steps[pending.idx - 1].status = 'done';
+  page.queueAccountTab(pending, secondAccount);
+  const runKey = [...page.db.keys()].find(key => key.includes('stable-run'));
+  page.db.set(runKey, pending);
+  const reloaded = runPage(arkUrl, [], { values: page.db, sessionValues: page.session });
+  const stopped = reloaded.loadRun();
+  assert.equal(stopped.status, 'error');
+  assert.match(stopped.error.reason, /无法从启动页确认/);
+  assert.equal(stopped.steps[stopped.idx].accountId, secondAccount);
+  assert.equal(stopped.steps[stopped.idx - 1].status, 'done');
+  assert.deepEqual(reloaded.opened, []);
+});
+
+test('a denied Ark redirect preserves the finished first account and allows retry from Ark', () => {
+  const page = runPage(arkUrl);
+  const run = page.newRun(0, '', true);
+  run.idx = run.steps.findIndex(step => step.accountId === secondAccount);
+  run.steps[run.idx - 1].status = 'done';
+  page.queueAccountTab(run, secondAccount);
+  page.saveRun(run);
+  const denied = '{"code":1,"msg":"您无权跳转该客户","data":""}';
+  const unrelated = new URL(page.opened[0]);
+  unrelated.searchParams.delete('qcOrchTab');
+  runPage(unrelated.href, [], { values: page.db, pageText: denied });
+  assert.equal(page.loadRun().status, 'running');
+  const notice = runPage(page.opened[0], [], { values: page.db, pageText: denied });
+  const stopped = notice.loadRun();
+  assert.equal(stopped.status, 'error');
+  assert.match(stopped.error.reason, /您无权跳转该客户/);
+  assert.equal(stopped.steps[stopped.idx].accountId, secondAccount);
+  assert.equal(stopped.steps[stopped.idx - 1].status, 'done');
+  page.nodes.get('qc-orchestrator-root').shadowRoot.getElementById('retry-transfer').onclick({ isTrusted: true });
+  assert.equal(page.closed.length, 1);
+  assert.equal(page.opened.length, 2);
+  assert.equal(new URL(page.opened[1]).searchParams.get('accountId'), secondAccount);
+  assert.equal(page.loadRun().idx, stopped.idx);
 });
 
 test('on a Qianchuan fixture, all helpers load privately and dry runs reject write commands', async () => {

@@ -4,7 +4,7 @@
 
 ## 安装与订阅
 
-**Windows 正式版安装入口** · [千川总控 v0.2.7（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.8（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
 此版兼容桌面 Tampermonkey 5.5.1。三个独立助手可以保持启用，并且可在总控完成或暂停后单独执行。总控遇到当前标签页已有独立调速运行时，会在新标签页继续。安装后刷新方舟和千川，首次运行保留「演练模式」。
 
@@ -16,7 +16,9 @@
 
 调控表明确为空、本页没有符合条件的任务，或追投确认没有可提交的素材时，总控记录原因并跳到下一步。列表加载超时和提交结果待核对会保留当前断点。
 
-从方舟开始的新一轮全部完成后，总控自动关闭这一轮打开的千川工作标签页，方舟保留报告。运行期间请保留启动页，手动打开的千川标签页可以继续使用。
+从方舟开始的新一轮依次执行 1835686976036939 和 1784966466243595。每户完成后，关闭总控为本轮打开的千川工作标签页，再打开下一户。第二户直播计划为 1832698106712151，依次处理商品计划 1832698672535955 和 1832698376359401。
+
+运行期间请保留启动时的方舟页，两户共用一份报告。账户跳转遇到权限问题时，在方舟确认访问权限后点击「继续打开账户」。升级前已有的轮次会沿用保存的步骤。
 
 下表中的 v0.2.0 是分体版，需要桌面 Tampermonkey 5.6 和三个配套助手。
 

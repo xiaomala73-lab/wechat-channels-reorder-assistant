@@ -3,7 +3,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.7';
+const version = '0.2.8';
+const nextAccount = {
+  accountId: '1784966466243595',
+  livePlanId: '1832698106712151',
+  productPlanIds: ['1832698672535955', '1832698376359401'],
+};
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
@@ -97,21 +102,120 @@ function tableIsExplicitlyEmpty(container, rows, isVisible, readText) {
 
 function ownedAccountTabs() {
   let owned = null;
+  let processing = false;
 
   function open(run, url, options) {
     const tab = GM_openInTab(url, options);
-    if (typeof tab?.close === 'function') owned = { id: run.id, ticket: run.closeTabTicket, tab };
+    if (typeof tab?.close !== 'function') throw new Error('油猴未返回可管理的工作标签页');
+    owned = { id: run.id, ticket: run.closeTabTicket, tab, closed: false, closingUntil: 0 };
   }
 
-  function finish(run) {
-    if (run?.status !== 'done' || !owned || owned.id !== run.id || owned.ticket !== run.closeTabTicket) return;
-    const { tab } = owned;
-    owned = null;
-    try { if (!tab.closed) tab.close(); }
-    catch (error) { console.warn('无法自动关闭总控打开的千川标签页', error); }
+  function owns(run, ticket) {
+    return owned?.id === run.id && owned.ticket === ticket;
   }
 
-  return { open, finish };
+  function canClose(run, ticket) {
+    return owns(run, ticket) &&
+      (!owned.closingUntil || owned.closed || owned.tab.closed || Date.now() < owned.closingUntil);
+  }
+
+  function requestClose(run, ticket) {
+    if (!owns(run, ticket)) {
+      throw new Error('无法从启动页确认上一账户的工作标签页已关闭');
+    }
+    const work = owned;
+    if (!work.closed && !work.tab.closed && !work.closingUntil) {
+      work.closingUntil = Date.now() + 10000;
+      work.tab.onclose = () => { work.closed = true; sync(); };
+      work.tab.close();
+    }
+    if (work.closed || work.tab.closed) return true;
+    if (Date.now() >= work.closingUntil) throw new Error('等待千川工作标签页关闭超时');
+    return false;
+  }
+
+  function pause(run, reason) {
+    const step = run.steps[run.idx];
+    run.status = 'error';
+    run.phase = '账户切换暂停：' + reason;
+    run.error = { code: step.code, title: step.title, reason, at: Date.now(), url: location.href };
+    runLog(run, run.phase);
+    saveRun(run);
+  }
+
+  function checkArkRedirect(run) {
+    const url = new URL(location.href);
+    if (url.origin !== 'https://agent.oceanengine.com' || url.pathname !== '/agent/redirect/eshop' ||
+        !run.closeTabTicket || url.searchParams.get('qcOrchTab') !== run.closeTabTicket ||
+        url.searchParams.get('accountId') !== run.accountId) return false;
+    let message = '';
+    try {
+      const payload = JSON.parse(document.querySelector('pre')?.innerText || document.body.innerText);
+      if (payload?.code && typeof payload.msg === 'string') message = payload.msg;
+    } catch (_) { return false; }
+    if (!/无权跳转该客户|权限不足|登录失效|请先登录/.test(message)) return false;
+    run.tabTransfer = { accountId: run.accountId, ticket: crypto.randomUUID(), handoff: false, previousTicket: run.closeTabTicket };
+    run.claimUntil = 0;
+    pause(run, '方舟无法打开千川户 ' + run.accountId + '（' + message + '）。请在方舟确认访问权限后继续打开账户');
+    return true;
+  }
+
+  function sync() {
+    if (processing) return;
+    const run = loadRun();
+    if (!run) return;
+    if (run.status === 'done' && owned?.id === run.id && owned.ticket === run.closeTabTicket) {
+      processing = true;
+      try { if (requestClose(run, owned.ticket)) owned = null; }
+      catch (error) { owned = null; console.warn('无法自动关闭千川工作标签页', error); }
+      finally { processing = false; }
+      return;
+    }
+    if (run.status !== 'running' || run.tab || checkArkRedirect(run) || run.tabLauncher !== TAB) return;
+    const transfer = run.tabTransfer;
+    processing = true;
+    try {
+      if (!transfer) {
+        if (run.claimUntil && Date.now() >= run.claimUntil) {
+          pause(run, '未进入千川户 ' + run.accountId + '，请在打开的标签页检查登录或账户权限，然后从断点继续');
+        }
+        return;
+      }
+      if (transfer.previousTicket) {
+        if (!requestClose(run, transfer.previousTicket)) return;
+        transfer.previousTicket = '';
+        runLog(run, '已关闭原千川工作标签页');
+      }
+      const url = transfer.handoff ? new URL(qcPlanUrl(transfer.accountId, 2)) :
+        new URL('/agent/redirect/eshop', 'https://agent.oceanengine.com');
+      url.searchParams.set('qcOrchTab', transfer.ticket);
+      if (!transfer.handoff) url.searchParams.set('accountId', transfer.accountId);
+      run.closeTabTicket = transfer.ticket;
+      run.claimUntil = Date.now() + 3 * 60000;
+      run.phase = '已打开千川户 ' + transfer.accountId + '，等待接管';
+      delete run.tabTransfer;
+      runLog(run, run.phase);
+      saveRun(run);
+      open(run, url.href, { active: true, insert: true, setParent: !transfer.handoff });
+    } catch (error) {
+      run.tabTransfer = transfer;
+      pause(run, error.message);
+    } finally { processing = false; }
+  }
+
+  return { sync, canClose };
+}
+
+function queueAccountTab(run, accountId, handoff = false) {
+  const ticket = crypto.randomUUID();
+  run.tabLauncher ||= TAB;
+  if (handoff) run.handoff = { token: ticket, from: TAB };
+  run.tabTransfer = { accountId, ticket, handoff, previousTicket: handoff ? '' : run.closeTabTicket || '' };
+  run.tab = '';
+  run.claimUntil = 0;
+  run.accountId = accountId;
+  run.phase = handoff ? '保留独立调速助手所在页，在新标签页继续' : '准备打开千川户 ' + accountId;
+  runLog(run, run.phase);
 }
 
 function standaloneBusy(name) {
@@ -182,33 +286,15 @@ async function standalonePreflight(step) {
   if (step.sub || run.handoff) {
     throw new Error('当前标签页的独立调速助手正在执行。处理完当前轮次后，点击「从断点继续」。');
   }
-  const token = crypto.randomUUID();
-  const url = new URL(qcPlanUrl(accountId, 2));
-  url.searchParams.set('qcOrchTab', token);
-  const owner = run.tab;
-  const previousTicket = run.closeTabTicket;
-  run.tab = '';
-  run.handoff = { token, from: TAB };
-  run.closeTabTicket = token;
-  run.claimUntil = Date.now() + 3 * 60000;
-  run.phase = '独立调速助手保留在当前页，总控在新标签页继续';
-  runLog(run, run.phase);
+  queueAccountTab(run, accountId, true);
   saveRun(run);
-  try { accountTabs.open(run, url.href, { active: true, insert: true, setParent: false }); }
-  catch (error) {
-    run.tab = owner;
-    delete run.handoff;
-    if (previousTicket) run.closeTabTicket = previousTicket;
-    else delete run.closeTabTicket;
-    saveRun(run);
-    throw error;
-  }
+  accountTabs.sync();
   return false;
 }
 
 function belongsToHandoff(run) {
-  return !run.handoff || (run.handoff.from !== TAB &&
-    new URL(location.href).searchParams.get('qcOrchTab') === run.handoff.token);
+  return !run.tabTransfer && (!run.handoff || (run.handoff.from !== TAB &&
+    new URL(location.href).searchParams.get('qcOrchTab') === run.handoff.token));
 }
 
 async function findActiveSpeedTask() {
@@ -488,6 +574,14 @@ function build(directory) {
   let text = source(directory, 'qianchuan-orchestrator-windows', '0.2.0');
   text = replaceOnce(text, '// @version      0.2.0', '// @version      ' + version);
   text = replaceOnce(text, "const VERSION = '0.2.0';", "const VERSION = '" + version + "';");
+  text = replaceOnce(text, '\n    }\n  ];\n  // ===================================================================',
+    '\n    },\n    ' + JSON.stringify(nextAccount, null, 2).split('\n').join('\n    ') +
+    '\n  ];\n  // ===================================================================');
+  text = replaceOnce(text, "    });\n    steps.push({ code: '完成', kind: 'finish', title: '关闭助手界面，汇总结果' });",
+    "      steps.push({ ...base, code: pre + '完成', kind: 'finish', title: '完成千川户 ' + acc.accountId + '，汇总结果' });\n" +
+    '    });');
+  text = replaceOnce(text, '    async finish() {',
+    '    async finish(step) {\n      if (step.accountId) await ensureAccount(step.accountId);');
   text = replaceOnce(text, "const RUN_KEY = 'qc-orch-run-v2';", "const RUN_KEY = 'qc-orch-stable-run-v1';");
   text = replaceOnce(text, "const TAB_KEY = 'qc-orch-tab-v2';", "const TAB_KEY = 'qc-orch-stable-tab-v1';");
   text = replaceOnce(text, "  const CHANNEL = 'qc-orchestrator-v2';\n  const SCOPE = String(performance.timeOrigin);\n", '');
@@ -504,6 +598,7 @@ function build(directory) {
     listIsLoading,
     tableIsExplicitlyEmpty,
     ownedAccountTabs,
+    queueAccountTab,
     standaloneBusy,
     standaloneSpeedSubmitting,
     installStandaloneGuard,
@@ -551,6 +646,16 @@ function build(directory) {
     "          run.tab = TAB;\n          delete run.handoff;\n          runLog(run, '在当前千川标签页接管流程');");
   text = replaceOnce(text, 'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === run.accountId && TAB) {',
     'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) && TAB && belongsToHandoff(run)) {');
+  text = replaceOnce(text, '          run.idx++;\n          saveRun(run);',
+    "          run.idx++;\n" +
+    "          const next = run.steps[run.idx];\n" +
+    "          if (cur.kind === 'finish' && next?.kind === 'enter' && cur.accountId !== next.accountId) {\n" +
+    "            queueAccountTab(run, next.accountId);\n" +
+    "            saveRun(run);\n" +
+    "            accountTabs.sync();\n" +
+    "            break;\n" +
+    "          }\n" +
+    "          saveRun(run);");
   text = replaceOnce(text, '        return await speedResult(recovered, target);',
     "        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {\n" +
     "          const result = await helperCall('speed', 'recheckFirst', target, 5 * 60000);\n" +
@@ -644,17 +749,46 @@ function build(directory) {
     "last.status === 'verified' || (last.status === 'stopped_without_submit' && last.groups === 0 && !st.checkpoint)");
   text = replaceOnce(text, "return { note: last.status === 'verified'",
     "return { skipped: last.status === 'stopped_without_submit', note: last.status === 'verified'");
-  text = replaceOnce(text, "    const run = newRun(0, '', ui.dry);",
-    "    const run = newRun(0, '', ui.dry);\n    run.closeTabTicket = crypto.randomUUID();");
-  text = replaceOnce(text, "    GM_openInTab('https://agent.oceanengine.com/agent/redirect/eshop?accountId='",
-    "    accountTabs.open(run, 'https://agent.oceanengine.com/agent/redirect/eshop?accountId='");
+  text = replaceOnce(text, "    const run = newRun(ui.startIdx, TAB, ui.dry);",
+    "    const run = newRun(ui.startIdx, TAB, ui.dry);\n" +
+    "    if (urlAccount() !== run.accountId) { alert('请在所选步骤对应的千川账户开始'); return; }\n" +
+    "    run.tabLauncher = TAB;");
+  text = replaceRange(text, "    run.phase = '已打开新标签页，等待千川页面接管';", "\n  }\n\n  render();",
+    "    queueAccountTab(run, run.accountId);\n    saveRun(run);\n    accountTabs.sync();");
+  text = replaceOnce(text, "    } else if (status === 'error') {",
+    "    } else if (status === 'error' && run.tabTransfer) {\n" +
+    '      actions = `<div class="row">${!onQc || run.tabLauncher === TAB ? \'<button class="btn primary" id="retry-transfer">继续打开账户</button>\' : \'\'}<button class="btn danger" id="abandon">结束本次运行</button></div>`;\n' +
+    "    } else if (status === 'error') {");
+  text = replaceOnce(text, "    if ($('retry')) $('retry').onclick = event => {",
+    "    if ($('retry-transfer')) $('retry-transfer').onclick = event => {\n" +
+    "      if (!event.isTrusted) return;\n" +
+    "      const run = loadRun();\n" +
+    "      if (run?.status !== 'error' || !run.tabTransfer || (location.origin === QC && run.tabLauncher !== TAB)) return;\n" +
+    "      const ticket = run.tabTransfer.previousTicket;\n" +
+    "      if (ticket && !accountTabs.canClose(run, ticket)) {\n" +
+    "        if (!confirm('请先关闭原工作标签页，再确认继续打开账户。')) return;\n" +
+    "        run.tabTransfer.previousTicket = '';\n" +
+    "      }\n" +
+    "      run.tabLauncher = TAB;\n" +
+    "      run.status = 'running'; run.error = null;\n" +
+    "      saveRun(run);\n" +
+    "      accountTabs.sync();\n" +
+    "    };\n" +
+    "    if ($('retry')) $('retry').onclick = event => {");
+  text = replaceOnce(text, "      if (!confirm('确认已经处理第 ' + step.code + ' 步，再继续后面的步骤？')) return;",
+    "      if (step.kind === 'finish' || step.kind === 'enter' || run.tabTransfer) { alert('请先确认账户或页面后，从断点继续'); return; }\n" +
+    "      if (step.accountId && urlAccount() !== step.accountId) { alert('请在本步对应的千川账户继续'); return; }\n" +
+    "      if (!confirm('确认已经处理第 ' + step.code + ' 步，再继续后面的步骤？')) return;");
   text = replaceOnce(text, "  // 其他标签页修改了运行记录时刷新界面\n",
-    "  // 先在脚本存储中保留报告，再关闭本页创建的工作标签页。\n" +
+    "  // 启动页管理本轮工作标签页，运行报告保存在脚本存储中。\n" +
     "  if (typeof GM_addValueChangeListener === 'function') {\n" +
-    "    GM_addValueChangeListener(RUN_KEY, (_key, _old, run) => accountTabs.finish(run));\n" +
-    "  }\n");
-  text = replaceOnce(text, "    const sig = run ? run.id + run.status",
-    "    accountTabs.finish(run);\n    const sig = run ? run.id + run.status");
+    "    GM_addValueChangeListener(RUN_KEY, () => accountTabs.sync());\n" +
+    "  }\n" +
+    "  accountTabs.sync();\n");
+  text = replaceOnce(text, "  setInterval(() => {\n    const run = loadRun();\n    const sig",
+    "  setInterval(() => {\n    accountTabs.sync();\n    const run = loadRun();\n" +
+    "    if (run?.status === 'running' && !run.tab) claimRunIfMine();\n" +
+    "    const sig");
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }

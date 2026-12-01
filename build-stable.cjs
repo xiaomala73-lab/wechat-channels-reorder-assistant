@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.4';
+const version = '0.2.5';
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
@@ -197,6 +197,37 @@ function speedTaskListIsEmpty(drawer, table) {
     (visible(table.header) && /共\s*0\s*条(?:任务|记录)?/.test(text(table.header)));
 }
 
+async function refreshPendingSpeedCheck(run, attempt, deadline) {
+  assertLease();
+  assertIdentity();
+  run.verificationRefresh = { attempt, deadline, resume: true };
+  saveRun();
+  phase('刷新千川页面后核对原首轮任务，保留本次提交记录');
+  location.reload();
+  await new Promise(resolve => setTimeout(resolve, 12000));
+  throw new Error('刷新尚未完成，保留原首轮任务待核对');
+}
+
+async function recheckFirstSpeedTask({ accountId, planId, orchestrationId }) {
+  const run = state.run;
+  if (state.busy || !run?.firstOnly || run.status !== 'needs_review' || !run.pending ||
+      run.accountId !== accountId || run.planId !== planId || !orchestrationId || run.orchestrationId !== orchestrationId) {
+    throw new Error('当前没有与本轮匹配的调速待核对任务');
+  }
+  state.busy = true;
+  state.stopRequested = false;
+  try {
+    await verifyPending();
+    return autoRunSummary(run);
+  } catch (error) {
+    stopRun(error.message, 'needs_review');
+    throw error;
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
 function adaptSpeedHelper(text) {
   text = replaceOnce(text, "    const data = tables.find(t => t.querySelector('tbody tr.main-vmok-plugin-tr'));",
     "    const container = header.closest('.main-vmok-plugin-table__container');\n" +
@@ -251,11 +282,30 @@ function adaptSpeedHelper(text) {
     "    }\n" +
     '    const firstKey = firstSubmitKey(run);');
   text = replaceOnce(text, '  function autoRunSummary(r) {',
-    helperSource(canRetrySpeedPreflight) + '\n\n  function autoRunSummary(r) {');
+    helperSource(canRetrySpeedPreflight) + '\n\n' + helperSource(recheckFirstSpeedTask) + '\n\n  function autoRunSummary(r) {');
+  text = replaceOnce(text, '  async function verifyPending() {',
+    helperSource(refreshPendingSpeedCheck) + '\n\n  async function verifyPending() {');
+  text = replaceOnce(text, "    const deadline = Date.now() + SUBMIT_VERIFY_MS;\n    let scan, hit;\n    for (let attempt = 1; attempt <= MAX_VERIFY_SCANS; attempt++) {",
+    "    const checkpoint = run.firstOnly ? run.verificationRefresh : null;\n" +
+    "    const resumed = checkpoint?.resume === true && Date.now() < checkpoint.deadline;\n" +
+    "    const deadline = resumed ? checkpoint.deadline : Date.now() + SUBMIT_VERIFY_MS;\n" +
+    "    if (checkpoint?.resume) { checkpoint.resume = false; saveRun(); }\n" +
+    "    let scan, hit;\n" +
+    "    for (let attempt = resumed ? checkpoint.attempt + 1 : 1; attempt <= MAX_VERIFY_SCANS; attempt++) {");
+  text = replaceOnce(text, "      log('提交后第 ' + attempt + ' 次核对尚未确认'",
+    "      if (run.firstOnly && !run.verificationRefresh && attempt === 2) {\n" +
+    "        await refreshPendingSpeedCheck(run, attempt, deadline);\n" +
+    "      }\n" +
+    "      log('提交后第 ' + attempt + ' 次核对尚未确认'");
+  text = replaceOnce(text, "      phase('正在自动核对已提交任务（第 ' + (attempt + 1) + ' 次），确认后自动恢复倒计时');",
+    "      phase(run.firstOnly\n" +
+    "        ? '正在只读核对首轮（第 ' + (attempt + 1) + ' / ' + MAX_VERIFY_SCANS + ' 次），等待任务出现在列表'\n" +
+    "        : '正在自动核对已提交任务（第 ' + (attempt + 1) + ' 次），确认后自动恢复倒计时');");
   text = replaceOnce(text, 'confirmed: (r.confirmed || []).length, orchestrationId:',
     "confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '',\n" +
     '      retryablePreflight: canRetrySpeedPreflight(r), orchestrationId:');
   text = replaceOnce(text, '    inspect: () => readCfg(),',
+    "    recheckFirst: recheckFirstSpeedTask,\n" +
     "    inspectActive: async () => ({ taskId: (await findActiveSpeedTask())?.id || '' }),\n" +
     '    inspect: () => readCfg(),');
   return text;
@@ -341,13 +391,17 @@ function build(directory) {
   text = replaceOnce(text, 'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === run.accountId && TAB) {',
     'if (!run.tab && Date.now() < run.claimUntil && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) && TAB && belongsToHandoff(run)) {');
   text = replaceOnce(text, '        return await speedResult(recovered, target);',
+    "        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {\n" +
+    "          const result = await helperCall('speed', 'recheckFirst', target, 5 * 60000);\n" +
+    "          return await speedResult(result.status, target);\n" +
+    "        }\n" +
     "        if (!matchingTarget(recovered.run, target) || !recovered.run.retryablePreflight) return await speedResult(recovered, target);\n" +
     "        log('上次在首轮提交前核对任务列表时停止，重新核对后从计划列表继续');\n" +
     "        patchStep({ sub: '' });");
   text = replaceOnce(text, '    const id = sendCommand(name, cmd, args, checkpoint);\n    const end =',
     "    const id = sendCommand(name, cmd, args, checkpoint);\n    let lastPhase = '';\n    const end =");
   text = replaceOnce(text, "      if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running') {",
-    "      if (name === 'speed' && cmd === 'startFirst' && st?.phase && st.phase !== lastPhase) {\n" +
+    "      if (name === 'speed' && ['startFirst', 'recheckFirst'].includes(cmd) && st?.phase && st.phase !== lastPhase) {\n" +
     "        lastPhase = st.phase;\n        setPhase('调速助手：' + lastPhase);\n      }\n" +
     "      if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running') {");
   text = replaceOnce(text, "        const { result } = await helperCall('speed', 'inspect', {}, 10000);",

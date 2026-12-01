@@ -83,7 +83,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.4$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.5$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -338,6 +338,11 @@ test('a saved preflight failure can continue from step one without retrying an a
   await speed(step);
   assert.deepEqual(calls, []);
   assert.deepEqual(checkpoints, []);
+  record.status = 'needs_review';
+  record.pending = 'original-pending-task';
+  await speed(step);
+  assert.deepEqual(calls, ['recheckFirst']);
+  assert.deepEqual(checkpoints, []);
 });
 
 test('creation follows the independent helper path from the list plus for the locked plan', async () => {
@@ -371,4 +376,89 @@ test('creation follows the independent helper path from the list plus for the lo
   });
   assert.equal(await open(), modal);
   assert.deepEqual(order, ['return-to-list', 'click-locked-plan-plus']);
+});
+
+test('first-round verification refreshes the page once and preserves the exact pending task', async () => {
+  const begin = script.indexOf('async function refreshPendingSpeedCheck(');
+  const end = script.indexOf('function scheduleFromActiveTask(', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const pending = { name: 'QCS_test' };
+  const run = { day: 'today', firstOnly: true, pending };
+  let reads = 0, reloads = 0, saved = null;
+  const verify = vm.runInNewContext(script.slice(begin, end) + '\nverifyPending;', {
+    state: { run },
+    localDay: () => 'today',
+    assertLease() {},
+    assertIdentity() {},
+    phase() {},
+    log() {},
+    saveRun: () => { saved = structuredClone(run); },
+    SUBMIT_VERIFY_MS: 180000,
+    MAX_VERIFY_SCANS: 8,
+    VERIFY_RETRY_MS: 5000,
+    scanToday: async () => { reads++; return { items: [] }; },
+    pendingHit: () => null,
+    location: { reload: () => { assert.equal(saved.pending.name, pending.name); reloads++; } },
+    setTimeout: fn => fn(),
+  });
+  await assert.rejects(verify(), /刷新尚未完成/);
+  assert.equal(reads, 2);
+  assert.equal(reloads, 1);
+  assert.equal(saved.verificationRefresh.attempt, 2);
+  assert.equal(saved.verificationRefresh.resume, true);
+  assert.equal(run.pending, pending);
+
+  await assert.rejects(verify(), /未找到唯一且参数吻合的任务/);
+  assert.equal(reads, 8);
+  assert.equal(reloads, 1);
+  assert.equal(run.pending, pending);
+});
+
+test('manual continuation rechecks only the exact stored first-round task and keeps mismatches pending', async () => {
+  const begin = script.indexOf('function pendingHit(run, scan)');
+  const end = script.indexOf('function scheduleFromActiveTask(', begin);
+  const recheckStart = script.indexOf('async function recheckFirstSpeedTask(');
+  const recheckEnd = script.indexOf('function autoRunSummary(', recheckStart);
+  assert.ok(begin >= 0 && end > begin && recheckStart >= 0 && recheckEnd > recheckStart);
+  const task = {
+    id: '1880000000000001', name: 'QCS_fixture_first_round',
+    day: '2026-12-01', budgetCents: 20000, hours: 2, mode: '一键起量', goal: '直播间购买',
+    createdAt: Date.parse('2026-12-01T09:30:00+08:00'),
+  };
+  const target = { accountId: '1835686976036939', planId: '1837421927864619', orchestrationId: 'original-1' };
+  const pending = { name: task.name, budgetCents: 20000 };
+  const run = {
+    ...target, status: 'needs_review', firstOnly: true, pending, confirmed: [], day: task.day, hours: 2,
+    intervalMinutes: 120, verificationRefresh: { resume: false },
+  };
+  let budgetCents = 10000, reads = 0, reason = '';
+  const NativeDate = Date;
+  const recheck = vm.runInNewContext(script.slice(begin, end) + script.slice(recheckStart, recheckEnd) + '\nrecheckFirstSpeedTask;', {
+    Date: class extends NativeDate { static now() { return task.createdAt + 60000; } },
+    state: { busy: false, run },
+    localDay: () => task.day,
+    phase() {},
+    render() {},
+    assertLease() {},
+    SUBMIT_VERIFY_MS: 180000,
+    MAX_VERIFY_SCANS: 8,
+    autoRunSummary: record => record,
+    stopRun: (message, status) => { reason = message; run.status = status; run.nextAt = 0; },
+    scanToday: async () => {
+      reads++;
+      return { items: [{ ...task, budgetCents }], totalCents: budgetCents };
+    },
+  });
+  await assert.rejects(recheck({ ...target, orchestrationId: 'different-run' }), /没有与本轮匹配/);
+  assert.equal(reads, 0);
+  await assert.rejects(recheck(target), /参数不一致/);
+  assert.equal(run.pending, pending);
+  assert.equal(run.status, 'needs_review');
+  budgetCents = 20000;
+  await recheck(target);
+  assert.equal(run.status, 'complete');
+  assert.equal(run.pending, null);
+  assert.equal(run.confirmed[0].id, task.id);
+  assert.match(reason, /已核对/);
+  assert.equal(reads, 2);
 });

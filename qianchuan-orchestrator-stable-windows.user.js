@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.4
+// @version      0.2.5
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -31,7 +31,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.4';
+  const VERSION = '0.2.5';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -1311,13 +1311,27 @@
         if ((run.confirmed || []).some(x => x.id === hit.id)) throw new Error('任务已在本轮确认记录中，停止以避免重复计数');
         return hit;
       }
+      async function refreshPendingSpeedCheck(run, attempt, deadline) {
+        assertLease();
+        assertIdentity();
+        run.verificationRefresh = { attempt, deadline, resume: true };
+        saveRun();
+        phase('刷新千川页面后核对原首轮任务，保留本次提交记录');
+        location.reload();
+        await new Promise(resolve => setTimeout(resolve, 12000));
+        throw new Error('刷新尚未完成，保留原首轮任务待核对');
+      }
+
       async function verifyPending() {
         const run = state.run;
         if (!run || !run.pending) throw new Error('没有待核对的提交');
         phase('提交后只在“调控”页核对结果，不在此页创建任务');
-        const deadline = Date.now() + SUBMIT_VERIFY_MS;
+        const checkpoint = run.firstOnly ? run.verificationRefresh : null;
+        const resumed = checkpoint?.resume === true && Date.now() < checkpoint.deadline;
+        const deadline = resumed ? checkpoint.deadline : Date.now() + SUBMIT_VERIFY_MS;
+        if (checkpoint?.resume) { checkpoint.resume = false; saveRun(); }
         let scan, hit;
-        for (let attempt = 1; attempt <= MAX_VERIFY_SCANS; attempt++) {
+        for (let attempt = resumed ? checkpoint.attempt + 1 : 1; attempt <= MAX_VERIFY_SCANS; attempt++) {
           assertLease();
           if (localDay() !== run.day) throw new Error('核对期间已跨日，停止自动续投');
           let transientError = '';
@@ -1334,9 +1348,14 @@
             throw new Error('提交后自动核对仍未找到唯一且参数吻合的任务' +
               (transientError ? '：' + transientError : '') + '；保留待核对记录');
           }
+          if (run.firstOnly && !run.verificationRefresh && attempt === 2) {
+            await refreshPendingSpeedCheck(run, attempt, deadline);
+          }
           log('提交后第 ' + attempt + ' 次核对尚未确认' + (transientError ? '：' + transientError : '：新任务暂未进入列表') +
             '；5秒后再次只读核对，不重复提交');
-          phase('正在自动核对已提交任务（第 ' + (attempt + 1) + ' 次），确认后自动恢复倒计时');
+          phase(run.firstOnly
+            ? '正在只读核对首轮（第 ' + (attempt + 1) + ' / ' + MAX_VERIFY_SCANS + ' 次），等待任务出现在列表'
+            : '正在自动核对已提交任务（第 ' + (attempt + 1) + ' 次），确认后自动恢复倒计时');
           await new Promise(resolve => setTimeout(resolve, VERIFY_RETRY_MS));
         }
         run.confirmed.push({ name: hit.name, id: hit.id, budgetCents: hit.budgetCents, createdAt: hit.createdAt });
@@ -1931,6 +1950,26 @@
             /^(?:今天|昨天)的调控任务(?:列表刷新|数据加载)等待超时$/.test(run.reason || ''));
       }
 
+      async function recheckFirstSpeedTask({ accountId, planId, orchestrationId }) {
+        const run = state.run;
+        if (state.busy || !run?.firstOnly || run.status !== 'needs_review' || !run.pending ||
+            run.accountId !== accountId || run.planId !== planId || !orchestrationId || run.orchestrationId !== orchestrationId) {
+          throw new Error('当前没有与本轮匹配的调速待核对任务');
+        }
+        state.busy = true;
+        state.stopRequested = false;
+        try {
+          await verifyPending();
+          return autoRunSummary(run);
+        } catch (error) {
+          stopRun(error.message, 'needs_review');
+          throw error;
+        } finally {
+          state.busy = false;
+          render();
+        }
+      }
+
       function autoRunSummary(r) {
         return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
           planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
@@ -1961,6 +2000,7 @@
           if (state.run?.orchestrationId !== orchestrationId) throw new Error(state.phase);
           return { phase: state.phase, run: autoRunSummary(state.run) };
         },
+        recheckFirst: recheckFirstSpeedTask,
         inspectActive: async () => ({ taskId: (await findActiveSpeedTask())?.id || '' }),
         inspect: () => readCfg(),
         close: () => { state.open = false; render(); return true; }
@@ -6168,7 +6208,7 @@
       checkStop();
       dismissKnownPopups();
       const st = helperStatus(name);
-      if (name === 'speed' && cmd === 'startFirst' && st?.phase && st.phase !== lastPhase) {
+      if (name === 'speed' && ['startFirst', 'recheckFirst'].includes(cmd) && st?.phase && st.phase !== lastPhase) {
         lastPhase = st.phase;
         setPhase('调速助手：' + lastPhase);
       }
@@ -6218,6 +6258,10 @@
           const s = helperStatus('speed');
           return s && !s.busy && s.run?.status !== 'submitting' ? s : null;
         }, '调速助手核对首轮', 15 * 60000);
+        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {
+          const result = await helperCall('speed', 'recheckFirst', target, 5 * 60000);
+          return await speedResult(result.status, target);
+        }
         if (!matchingTarget(recovered.run, target) || !recovered.run.retryablePreflight) return await speedResult(recovered, target);
         log('上次在首轮提交前核对任务列表时停止，重新核对后从计划列表继续');
         patchStep({ sub: '' });

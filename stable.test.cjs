@@ -110,7 +110,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.9$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.10$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -161,6 +161,32 @@ const additions = [
 ];
 const accountsInOrder = [firstAccount, secondAccount, ...additions.map(([account]) => account)];
 const arkUrl = 'https://agent.oceanengine.com/agent/bidding/bidding-adv';
+
+test('every step is selectable from Ark and Qianchuan, including another account', () => {
+  for (const url of [arkUrl, 'https://qianchuan.jinritemai.com/overall-prom?aavid=' + firstAccount]) {
+    const page = runPage(url);
+    const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
+    shadow.getElementById('launch').onclick();
+    const steps = page.newRun(0, '', true).steps;
+    assert.equal((shadow.innerHTML.match(/<optgroup /g) || []).length, accountsInOrder.length);
+    assert.equal((shadow.innerHTML.match(/<option /g) || []).length, steps.length);
+    const index = steps.findIndex(step => step.planId === '1867205504686219' && step.kind === 'chase');
+    const selection = shadow.getElementById('start-from');
+    selection.onchange({ isTrusted: true, target: { value: String(index) } });
+    const start = url === arkUrl ? 'start-ark' : 'start-here';
+    shadow.getElementById(start).onclick();
+    assert.match(shadow.innerHTML, /1867205504686219：追投助手/);
+    shadow.getElementById('confirm-start').onclick({ isTrusted: true });
+    const run = page.loadRun();
+    assert.equal(run.idx, index);
+    assert.equal(run.dryRun, true);
+    assert.equal(run.steps[index].kind, 'chase');
+    assert.ok(run.steps.slice(0, index).every(step => step.status === 'skipped'));
+    assert.ok(run.steps.slice(index).every(step => step.status === 'pending'));
+    assert.equal(new URL(page.opened[0]).searchParams.get('accountId'), '1848833559624839');
+    assert.equal(page.closed.length, 0);
+  }
+});
 
 test('the second account repeats live steps and includes just the two specified product plans in order', () => {
   const page = runPage(arkUrl);
@@ -682,11 +708,11 @@ test('creation follows the independent helper path from the list plus for the lo
 });
 
 test('first-round verification refreshes the page once and preserves the exact pending task', async () => {
-  const begin = script.indexOf('async function refreshPendingSpeedCheck(');
+  const begin = script.indexOf('async function verifyFirstSpeedPending(');
   const end = script.indexOf('function scheduleFromActiveTask(', begin);
   assert.ok(begin >= 0 && end > begin);
-  const pending = { name: 'QCS_test' };
-  const run = { day: 'today', firstOnly: true, pending };
+  const pending = { name: 'QCS_test', budgetCents: 20000 };
+  const run = { day: 'today', firstOnly: true, status: 'submitting', hours: 2, pending };
   let reads = 0, reloads = 0, saved = null;
   const verify = vm.runInNewContext(script.slice(begin, end) + '\nverifyPending;', {
     state: { run },
@@ -694,25 +720,22 @@ test('first-round verification refreshes the page once and preserves the exact p
     assertLease() {},
     assertIdentity() {},
     phase() {},
-    log() {},
     saveRun: () => { saved = structuredClone(run); },
-    SUBMIT_VERIFY_MS: 180000,
-    MAX_VERIFY_SCANS: 8,
     VERIFY_RETRY_MS: 5000,
+    yuan: cents => (cents / 100).toFixed(2),
     scanToday: async () => { reads++; return { items: [] }; },
     pendingHit: () => null,
     location: { reload: () => { assert.equal(saved.pending.name, pending.name); reloads++; } },
     setTimeout: fn => fn(),
   });
   await assert.rejects(verify(), /刷新尚未完成/);
-  assert.equal(reads, 2);
+  assert.equal(reads, 1);
   assert.equal(reloads, 1);
-  assert.equal(saved.verificationRefresh.attempt, 2);
-  assert.equal(saved.verificationRefresh.resume, true);
+  assert.ok(saved.verificationRefresh.requestedAt);
   assert.equal(run.pending, pending);
 
-  await assert.rejects(verify(), /未找到唯一且参数吻合的任务/);
-  assert.equal(reads, 8);
+  await assert.rejects(verify(), /QCS_test.*200\.00 元.*2 小时.*保留待核对/);
+  assert.equal(reads, 2);
   assert.equal(reloads, 1);
   assert.equal(run.pending, pending);
 });
@@ -734,7 +757,7 @@ test('manual continuation rechecks only the exact stored first-round task and ke
     ...target, status: 'needs_review', firstOnly: true, pending, confirmed: [], day: task.day, hours: 2,
     intervalMinutes: 120, verificationRefresh: { resume: false },
   };
-  let budgetCents = 10000, reads = 0, reason = '';
+  let showTask = false, budgetCents = 10000, reads = 0, reason = '';
   const NativeDate = Date;
   const recheck = vm.runInNewContext(script.slice(begin, end) + script.slice(recheckStart, recheckEnd) + '\nrecheckFirstSpeedTask;', {
     Date: class extends NativeDate { static now() { return task.createdAt + 60000; } },
@@ -743,17 +766,20 @@ test('manual continuation rechecks only the exact stored first-round task and ke
     phase() {},
     render() {},
     assertLease() {},
-    SUBMIT_VERIFY_MS: 180000,
-    MAX_VERIFY_SCANS: 8,
+    yuan: cents => (cents / 100).toFixed(2),
     autoRunSummary: record => record,
     stopRun: (message, status) => { reason = message; run.status = status; run.nextAt = 0; },
     scanToday: async () => {
       reads++;
-      return { items: [{ ...task, budgetCents }], totalCents: budgetCents };
+      return { items: showTask ? [{ ...task, budgetCents }] : [], totalCents: budgetCents };
     },
   });
   await assert.rejects(recheck({ ...target, orchestrationId: 'different-run' }), /没有与本轮匹配/);
   assert.equal(reads, 0);
+  await assert.rejects(recheck(target), /QCS_fixture_first_round.*保留待核对/);
+  assert.equal(reads, 1);
+  assert.equal(run.pending, pending);
+  showTask = true;
   await assert.rejects(recheck(target), /参数不一致/);
   assert.equal(run.pending, pending);
   assert.equal(run.status, 'needs_review');
@@ -762,8 +788,8 @@ test('manual continuation rechecks only the exact stored first-round task and ke
   assert.equal(run.status, 'complete');
   assert.equal(run.pending, null);
   assert.equal(run.confirmed[0].id, task.id);
-  assert.match(reason, /已核对/);
-  assert.equal(reads, 2);
+  assert.match(reason, /已按原任务名称、预算和时长核对/);
+  assert.equal(reads, 3);
 });
 
 test('a formal speed step skips both active tasks and pre-submit conflicts without trying a new round', async () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.9
+// @version      0.2.10
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.9';
+  const VERSION = '0.2.10';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -1486,27 +1486,48 @@
         if ((run.confirmed || []).some(x => x.id === hit.id)) throw new Error('任务已在本轮确认记录中，停止以避免重复计数');
         return hit;
       }
-      async function refreshPendingSpeedCheck(run, attempt, deadline) {
+      async function verifyFirstSpeedPending(run) {
         assertLease();
-        assertIdentity();
-        run.verificationRefresh = { attempt, deadline, resume: true };
-        saveRun();
-        phase('刷新千川页面后核对原首轮任务，保留本次提交记录');
-        location.reload();
-        await new Promise(resolve => setTimeout(resolve, 12000));
-        throw new Error('刷新尚未完成，保留原首轮任务待核对');
+        if (localDay() !== run.day) throw new Error('核对期间已跨日，保留原首轮待核对记录');
+        phase('按原任务名称只读核对调速首轮，不重复提交');
+        const canRefresh = run.status === 'submitting' && !run.verificationRefresh;
+        if (canRefresh) await new Promise(resolve => setTimeout(resolve, VERIFY_RETRY_MS));
+        let scan, loadingIssue = '';
+        try {
+          scan = await scanToday();
+        } catch (error) {
+          if (!/等待超时|列表尚未稳定/.test(error.message)) throw error;
+          loadingIssue = error.message;
+        }
+        assertLease();
+        const hit = scan ? pendingHit(run, scan) : null;
+        if (!hit && canRefresh) {
+          assertIdentity();
+          run.verificationRefresh = { requestedAt: Date.now() };
+          saveRun();
+          phase('刷新一次千川页面，再只读核对原首轮任务');
+          location.reload();
+          await new Promise(resolve => setTimeout(resolve, 12000));
+          throw new Error('刷新尚未完成，保留原首轮任务待核对');
+        }
+        if (!hit) {
+          throw new Error('未核对到原首轮任务「' + run.pending.name + '」（预算 ' + yuan(run.pending.budgetCents) +
+            ' 元，时长 ' + run.hours + ' 小时）' + (loadingIssue ? '，' + loadingIssue : '') + '，保留待核对记录');
+        }
+        run.confirmed.push({ name: hit.name, id: hit.id, budgetCents: hit.budgetCents, createdAt: hit.createdAt });
+        run.pending = null;
+        run.lastTodayCents = scan.totalCents;
+        stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');
       }
 
       async function verifyPending() {
         const run = state.run;
         if (!run || !run.pending) throw new Error('没有待核对的提交');
+        if (run.firstOnly) return await verifyFirstSpeedPending(run);
         phase('提交后只在“调控”页核对结果，不在此页创建任务');
-        const checkpoint = run.firstOnly ? run.verificationRefresh : null;
-        const resumed = checkpoint?.resume === true && Date.now() < checkpoint.deadline;
-        const deadline = resumed ? checkpoint.deadline : Date.now() + SUBMIT_VERIFY_MS;
-        if (checkpoint?.resume) { checkpoint.resume = false; saveRun(); }
+        const deadline = Date.now() + SUBMIT_VERIFY_MS;
         let scan, hit;
-        for (let attempt = resumed ? checkpoint.attempt + 1 : 1; attempt <= MAX_VERIFY_SCANS; attempt++) {
+        for (let attempt = 1; attempt <= MAX_VERIFY_SCANS; attempt++) {
           assertLease();
           if (localDay() !== run.day) throw new Error('核对期间已跨日，停止自动续投');
           let transientError = '';
@@ -1523,23 +1544,16 @@
             throw new Error('提交后自动核对仍未找到唯一且参数吻合的任务' +
               (transientError ? '：' + transientError : '') + '；保留待核对记录');
           }
-          if (run.firstOnly && !run.verificationRefresh && attempt === 2) {
-            await refreshPendingSpeedCheck(run, attempt, deadline);
-          }
           log('提交后第 ' + attempt + ' 次核对尚未确认' + (transientError ? '：' + transientError : '：新任务暂未进入列表') +
             '；5秒后再次只读核对，不重复提交');
-          phase(run.firstOnly
-            ? '正在只读核对首轮（第 ' + (attempt + 1) + ' / ' + MAX_VERIFY_SCANS + ' 次），等待任务出现在列表'
-            : '正在自动核对已提交任务（第 ' + (attempt + 1) + ' 次），确认后自动恢复倒计时');
+          phase('正在自动核对已提交任务（第 ' + (attempt + 1) + ' 次），确认后自动恢复倒计时');
           await new Promise(resolve => setTimeout(resolve, VERIFY_RETRY_MS));
         }
         run.confirmed.push({ name: hit.name, id: hit.id, budgetCents: hit.budgetCents, createdAt: hit.createdAt });
         run.pending = null;
         run.lastTodayCents = scan.totalCents;
         run.nextAt = hit.createdAt + run.intervalMinutes * 60000;
-        if (run.firstOnly) {
-          stopRun('首轮任务 ' + hit.id + ' 已核对，后续由人工操作', 'complete');
-        } else if (state.stopAfterSubmit) {
+        if (state.stopAfterSubmit) {
           stopRun('当前提交已核对成功，按停止请求结束自动续投');
         } else if (scan.totalCents + run.budgetCents > run.capCents) {
           stopRun('当前计划今日已安排 ' + yuan(scan.totalCents) + ' 元，下一次将超过上限 ' + yuan(run.capCents) + ' 元', 'complete');
@@ -6898,16 +6912,23 @@
     const launcherText = status === 'running' ? '总控运行中' : status === 'error' ? '总控已停止' : '千川总控';
     let actions = '';
     if (!run || status === 'done' || status === 'stopped') {
-      if (onQc) {
-        const opts = buildSteps().map((s, i) => `<option value="${i}" ${ui.startIdx === i ? 'selected' : ''}>${esc(s.code + ' ' + s.title)}</option>`).join('');
-        actions = `<div class="card"><div class="eyebrow">在当前标签页开始</div><div class="muted">正常使用请从巨量方舟页面点“千川一键执行”。这里用于测试或从中间某步开始。</div><select id="start-from">${opts}</select><label class="dry"><input type="checkbox" id="dry" ${ui.dry ? 'checked' : ''}> 演练模式：只跳转、锁定、检查本页，不执行删除/加预算/调速/追投提交</label>
-          ${ui.confirm ? `<div class="warn">${ui.dry ? '演练：' : '正式运行：'}将从第 ${esc(buildSteps()[ui.startIdx].code)} 步开始${ui.dry ? '，只检查不执行' : '，依次执行删除、加预算和追投提交'}。确认开始？</div><div class="row"><button class="btn" id="cancel-start">取消</button><button class="btn primary" id="confirm-start">确认开始</button></div>`
-            : `<div class="row"><button class="btn primary" id="start-here">从所选步骤开始</button></div>`}</div>`;
-      } else {
-        actions = `<div class="card"><div class="eyebrow">千川一键执行</div><div class="muted">将在新标签页依次进入：${esc(FLOW.map(a => a.accountId).join('、'))}，按下方步骤调用调速/调控/追投助手。新标签页请保持在前台。</div><label class="dry"><input type="checkbox" id="dry" ${ui.dry ? 'checked' : ''}> 演练模式：只跳转、锁定、检查本页，不执行删除/加预算/调速/追投提交</label>
-          ${ui.confirm ? `<div class="warn">${ui.dry ? '演练：只跳转、锁定、检查，不执行任何修改。' : '正式运行：将依次执行删除低ROI任务、追加预算、调速、追投提交。'}确认开始？</div><div class="row"><button class="btn" id="cancel-start">取消</button><button class="btn primary" id="confirm-start">确认开始</button></div>`
-            : `<div class="row"><button class="btn primary" id="start-ark">开始执行</button></div>`}</div>`;
-      }
+      const available = buildSteps();
+      const selected = available[ui.startIdx];
+      const options = FLOW.map((account, index) => {
+        const entries = available.flatMap((step, i) => step.accountId === account.accountId ? [
+          `<option value="${i}" ${ui.startIdx === i ? 'selected' : ''}>${esc(step.code + ' ' + step.title)}</option>`
+        ] : []);
+        return `<optgroup label="户 ${index + 1} · ${esc(account.accountId)}">${entries.join('')}</optgroup>`;
+      }).join('');
+      const here = onQc && selected.accountId === urlAccount();
+      const startId = onQc ? 'start-here' : 'start-ark';
+      actions = `<div class="card"><label class="eyebrow" for="start-from">选择起始步骤</label>
+        <select id="start-from">${options}</select>
+        <div class="muted">${here ? '从当前标签页开始' : '将在新标签页打开千川户 ' + esc(selected.accountId)}，并按顺序继续后续步骤。</div>
+        <label class="dry"><input type="checkbox" id="dry" ${ui.dry ? 'checked' : ''}> 演练模式：只跳转、锁定、检查本页</label>
+        ${ui.confirm ? `<div class="warn">${ui.dry ? '演练' : '正式运行'}，从 ${esc(selected.code + ' ' + selected.title)} 开始。${ui.dry ? '' : '后续可能执行删除、加预算、调速或追投提交。'}确认开始？</div>
+          <div class="row"><button class="btn" id="cancel-start">取消</button><button class="btn primary" id="confirm-start">确认开始</button></div>`
+          : `<div class="row"><button class="btn primary" id="${startId}">从所选步骤开始</button></div>`}</div>`;
     } else if (status === 'running') {
       actions = `<div class="row"><button class="btn danger" id="stop">停止总控</button>${!mine && onQc && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) ? '<button class="btn" id="take">在本标签页继续</button>' : ''}</div>
         ${!mine ? `<div class="warn">${run.tab ? '流程由另一个千川标签页执行中。' : '等待新打开的千川标签页接管…'}</div>` : ''}`;
@@ -7023,7 +7044,7 @@
     if (old && old.status === 'running') return;
     if (!TAB) { alert('浏览器未提供标签页标识，无法开始'); return; }
     const run = newRun(ui.startIdx, TAB, ui.dry);
-    if (urlAccount() !== run.accountId) { alert('请在所选步骤对应的千川账户开始'); return; }
+    if (urlAccount() !== run.accountId) { startFromArk(); return; }
     run.tabLauncher = TAB;
     ui.dry = true;
     runLog(run, (run.dryRun ? '【演练】' : '') + '在千川页面手动开始，从第 ' + run.steps[ui.startIdx].code + ' 步起');
@@ -7034,9 +7055,9 @@
   function startFromArk() {
     const old = loadRun();
     if (old && old.status === 'running') return;
-    const run = newRun(0, '', ui.dry);
+    const run = newRun(ui.startIdx, '', ui.dry);
     ui.dry = true;
-    runLog(run, (run.dryRun ? '【演练】' : '') + '从巨量方舟启动；打开千川户 ' + run.accountId);
+    runLog(run, (run.dryRun ? '【演练】' : '') + '从第 ' + run.steps[run.idx].code + ' 步启动，打开千川户 ' + run.accountId);
     queueAccountTab(run, run.accountId);
     saveRun(run);
     accountTabs.sync();

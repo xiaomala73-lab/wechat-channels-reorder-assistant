@@ -21,6 +21,8 @@ function runPage(url, existing = []) {
   const session = new Map();
   const db = new Map();
   const opened = [];
+  const closed = [];
+  const valueListeners = new Map();
   const alerts = [];
   const errors = [];
   const ignored = () => {};
@@ -68,22 +70,30 @@ function runPage(url, existing = []) {
     console: { error: (...args) => errors.push(args.map(String).join(' ')) },
     alert: message => alerts.push(message),
     GM_getValue: (key, fallback) => db.has(key) ? structuredClone(db.get(key)) : fallback,
-    GM_setValue: (key, value) => db.set(key, structuredClone(value)),
-    GM_openInTab: url => opened.push(url),
+    GM_setValue(key, value) {
+      const previous = db.get(key);
+      db.set(key, structuredClone(value));
+      valueListeners.get(key)?.(key, previous, structuredClone(value));
+    },
+    GM_addValueChangeListener: (key, listener) => valueListeners.set(key, listener),
+    GM_openInTab(url) {
+      opened.push(url);
+      return { close: () => closed.push(url) };
+    },
     GM_setClipboard: ignored,
     URL,
     URLSearchParams,
   });
   context.window.top = context.window.self = context.window;
   vm.runInContext(mockScript, context);
-  return { ...context.testApi, nodes, session, db, opened, alerts, errors, listeners };
+  return { ...context.testApi, nodes, session, db, opened, closed, alerts, errors, listeners };
 }
 
 test('the stable package matches its source build and contains a single userscript header', () => {
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.6$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.7$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -101,6 +111,24 @@ test('on Ark, the installed script can start a dry run with the stable GM APIs o
   assert.equal(page.loadRun().dryRun, true);
   assert.equal(page.nodes.size, 1);
   assert.equal(page.alerts.length, 0);
+  const run = page.loadRun();
+  page.saveRun({ ...run, status: 'error' });
+  page.saveRun({ ...run, status: 'stopped' });
+  page.saveRun({ ...run, status: 'done', closeTabTicket: 'new-working-tab' });
+  page.saveRun({ ...run, status: 'done', id: 'another-run' });
+  assert.deepEqual(page.closed, []);
+  const completed = { ...run, status: 'done', idx: run.steps.length };
+  page.saveRun(completed);
+  page.saveRun(completed);
+  assert.deepEqual(page.closed, page.opened);
+  assert.equal(page.loadRun().status, 'done');
+});
+
+test('a completed run started in a manually opened account tab leaves it open', () => {
+  const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939');
+  const run = page.newRun(1, page.TAB, true);
+  page.saveRun({ ...run, status: 'done', idx: run.steps.length });
+  assert.deepEqual(page.closed, []);
 });
 
 test('on a Qianchuan fixture, all helpers load privately and dry runs reject write commands', async () => {
@@ -224,6 +252,118 @@ test('only a provable pre-submit failure is eligible for speed retry', () => {
   assert.equal(canRetry({ ...failure, confirmed: [{ id: 'verified-task' }] }), false);
 });
 
+test('chase distinguishes filtered empty material, populated rows and uncertain loading', async () => {
+  const shared = script.slice(script.indexOf('function listIsLoading('), script.indexOf('function ownedAccountTabs('));
+  const start = script.indexOf('async function waitForChaseMaterials(');
+  const source = script.slice(start, script.indexOf('async function start(manualResume', start));
+  let loading = true;
+  let filtered = true;
+  let rows = [];
+  let markers = [{
+    content: '哎呀 暂无数据 智选主页素材投放探索中，产生消耗后可见',
+    querySelectorAll: () => [{ content: '哎呀 暂无数据' }, { content: '智选主页素材投放探索中，产生消耗后可见' }],
+  }];
+  let footers = [];
+  let now = 0;
+  const radio = { content: '视频', className: '--checked' };
+  const container = {
+    querySelectorAll: selector => selector === 'thead th' ? [{ content: '视频' }, { content: '素材类型' }] :
+      selector.includes('empty-wrapper') ? markers :
+      selector.includes('pagination') ? footers : rows,
+  };
+  const drawer = {
+    querySelectorAll: selector => selector.includes('radio-group-item') ? [radio] :
+      selector.includes('table__container') ? [container] : loading ? [{}] : [],
+  };
+  const ready = vm.runInNewContext(shared + source + 'waitForChaseMaterials;', {
+    state: { config: { planKind: 'product' } }, FILTER_LABEL: '自选投放',
+    assertViewport() {}, context: () => ({ drawer }), filterChip: () => filtered,
+    visible: node => !node.hidden, exactText: node => node.content,
+    Date: { now: () => now },
+    waitFor(check) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        now += 120;
+        const result = check();
+        if (result) return result;
+      }
+      return 'timeout';
+    },
+  });
+  assert.equal(await ready(), 'timeout');
+  loading = false;
+  assert.equal(await ready(), 'empty');
+  filtered = false;
+  assert.equal(await ready(), 'timeout');
+  filtered = true;
+  rows = [{}];
+  assert.equal(await ready(), 'rows');
+  rows = [];
+  markers = [{ content: '暂无数据', hidden: true }];
+  assert.equal(await ready(), 'timeout');
+  footers = [{ content: '共 0 条素材 1' }];
+  assert.equal(await ready(), 'empty');
+  radio.className = '';
+  assert.equal(await ready(), 'timeout');
+});
+
+test('governor recognizes a scoped empty task table even with only the fixed columns rendered', () => {
+  const shared = script.slice(script.indexOf('function listIsLoading('), script.indexOf('function ownedAccountTabs('));
+  const scope = script.indexOf("mountWithPrivateStorage('governor'");
+  const start = script.indexOf('function taskTable()', scope);
+  const end = script.indexOf('function readRows(', start);
+  let loading = true;
+  let marker = { content: '哎呀, 暂无数据', querySelectorAll: () => [] };
+  const container = {
+    querySelectorAll: selector => selector.includes('empty-wrapper') && marker ? [marker] : [],
+  };
+  const header = {
+    querySelectorAll: () => ['任务名称', '素材', '调控状态'].map(content => ({ content })),
+    closest: () => container,
+  };
+  const radio = { content: '素材追投', classList: { contains: () => true } };
+  const drawer = {
+    contains: node => node === container,
+    querySelectorAll: selector => selector.includes('radio-group-item') ? [radio] :
+      selector.includes('table.main-') ? [header] : selector.includes('spin__block') && loading ? [{}] : [],
+  };
+  const taskTable = vm.runInNewContext(shared + script.slice(start, end) + 'taskTable;', {
+    assertLock: () => ({ kind: 'product', drawer }),
+    visible: () => true,
+    text: node => node.content,
+  });
+  assert.throws(taskTable, /仍在加载/);
+  loading = false;
+  assert.equal(taskTable().empty, true);
+  radio.content = '一键起量';
+  assert.throws(taskTable, /当前不是/);
+  radio.content = '素材追投';
+  marker = null;
+  assert.throws(taskTable, /仍在加载/);
+});
+
+test('chase skips a finished empty round and preserves an uncertain submission', async () => {
+  const start = script.indexOf('async function monitorChase(');
+  const end = script.indexOf('// ----------------------------- 主循环', start);
+  const target = { planId: 'plan', accountId: 'account', orchestrationId: 'run:5' };
+  const run = { idx: 0, steps: [{ startedAt: Date.now(), cmdId: 'command', cmdSentAt: Date.now() }] };
+  const lastRun = { ...target, status: 'stopped_without_submit', groups: 0, stopReason: '当前筛选下没有可追投素材' };
+  let closed = 0;
+  const monitor = vm.runInNewContext(script.slice(start, end) + 'monitorChase;', {
+    CHASE_MAX_MINUTES: 1, CHASE_MAX_RESUMES: 2,
+    checkStop: () => run, setPhase() {}, dismissKnownPopups() {},
+    helperStatus: () => ({ lastRun, lastCmd: { id: 'command', state: 'done' } }),
+    matchingTarget: (record, expected) => record.orchestrationId === expected.orchestrationId,
+    closeHelper: () => { closed++; },
+  });
+  const skipped = await monitor(target);
+  assert.equal(skipped.skipped, true);
+  assert.match(skipped.note, /没有可追投素材/);
+  assert.equal(closed, 1);
+  lastRun.pending = true;
+  await assert.rejects(monitor(target), /结果需核对/);
+  assert.equal(closed, 1);
+});
+
 test('a standalone speed scheduler keeps its original tab when the total continues', async () => {
   const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939',
     [{ id: 'qc-live-speed-scheduler-root', busy: true }]);
@@ -235,11 +375,14 @@ test('a standalone speed scheduler keeps its original tab when the total continu
   assert.equal(handoff.tab, '');
   assert.equal(handoff.idx, 1);
   assert.equal(handoff.handoff.from, page.TAB);
+  assert.equal(handoff.closeTabTicket, handoff.handoff.token);
   assert.equal(page.belongsToHandoff(handoff), false);
   const next = runPage(page.opened[0]);
   assert.equal(next.belongsToHandoff(handoff), true);
   const unrelated = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939');
   assert.equal(unrelated.belongsToHandoff(handoff), false);
+  page.saveRun({ ...handoff, status: 'done', idx: handoff.steps.length });
+  assert.deepEqual(page.closed, page.opened);
 });
 
 test('formal first-round submission skips an active speed task from yesterday before creating anything', async () => {

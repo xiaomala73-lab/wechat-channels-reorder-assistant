@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.6';
+const version = '0.2.7';
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
@@ -74,6 +74,44 @@ function mountWithPrivateStorage(name, init) {
     removeItem: key => sessionStorage.removeItem(prefix + key),
   };
   init(get, set, session);
+}
+
+function listIsLoading(scope, isVisible) {
+  return Array.from(scope.querySelectorAll(
+    '.main-vmok-plugin-spin__block, .main-vmok-plugin-spin__block-mask'
+  )).some(isVisible);
+}
+
+function tableIsExplicitlyEmpty(container, rows, isVisible, readText) {
+  if (rows.length) return false;
+  const markers = Array.from(container.querySelectorAll('.main-vmok-plugin-table__empty-wrapper')).filter(isVisible);
+  if (markers.length === 1) {
+    const marker = markers[0];
+    const messages = Array.from(marker.querySelectorAll('.main-vmok-plugin-oc-msg')).filter(isVisible);
+    const emptyText = /^(?:哎呀[,，]?\s*)?暂无(?:数据|素材|任务)[。！!]?$/u;
+    if ([marker, ...messages].some(element => emptyText.test(readText(element)))) return true;
+  }
+  const footers = Array.from(container.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper')).filter(isVisible);
+  return footers.length === 1 && /(?:^|\s)共\s*0\s*条(?:任务|记录|素材)?(?:\s|$)/u.test(readText(footers[0]));
+}
+
+function ownedAccountTabs() {
+  let owned = null;
+
+  function open(run, url, options) {
+    const tab = GM_openInTab(url, options);
+    if (typeof tab?.close === 'function') owned = { id: run.id, ticket: run.closeTabTicket, tab };
+  }
+
+  function finish(run) {
+    if (run?.status !== 'done' || !owned || owned.id !== run.id || owned.ticket !== run.closeTabTicket) return;
+    const { tab } = owned;
+    owned = null;
+    try { if (!tab.closed) tab.close(); }
+    catch (error) { console.warn('无法自动关闭总控打开的千川标签页', error); }
+  }
+
+  return { open, finish };
 }
 
 function standaloneBusy(name) {
@@ -148,16 +186,20 @@ async function standalonePreflight(step) {
   const url = new URL(qcPlanUrl(accountId, 2));
   url.searchParams.set('qcOrchTab', token);
   const owner = run.tab;
+  const previousTicket = run.closeTabTicket;
   run.tab = '';
   run.handoff = { token, from: TAB };
+  run.closeTabTicket = token;
   run.claimUntil = Date.now() + 3 * 60000;
   run.phase = '独立调速助手保留在当前页，总控在新标签页继续';
   runLog(run, run.phase);
   saveRun(run);
-  try { GM_openInTab(url.href, { active: true, insert: true, setParent: false }); }
+  try { accountTabs.open(run, url.href, { active: true, insert: true, setParent: false }); }
   catch (error) {
     run.tab = owner;
     delete run.handoff;
+    if (previousTicket) run.closeTabTicket = previousTicket;
+    else delete run.closeTabTicket;
     saveRun(run);
     throw error;
   }
@@ -311,7 +353,70 @@ function adaptSpeedHelper(text) {
   return text;
 }
 
+function adaptGovernorHelper(text) {
+  text = replaceOnce(text, "      const labels = Array.from(header.querySelectorAll('thead tr:first-child th')).map(text);",
+    "      if (listIsLoading(d.drawer, visible)) throw new Error('任务数据仍在加载');\n" +
+    "      const container = header.closest('.main-vmok-plugin-table__container');\n" +
+    "      if (!container || !d.drawer.contains(container)) throw new Error('未定位到当前任务表容器');\n" +
+    "      const rows = Array.from(container.querySelectorAll('tbody tr.main-vmok-plugin-tr')).filter(visible);\n" +
+    "      const empty = normalView && tableIsExplicitlyEmpty(container, rows, visible, text);\n" +
+    "      if (!rows.length && !empty) throw new Error('任务数据仍在加载');\n" +
+    "      if (empty) return { d, rows, column: {}, roiLabels: [], page: '1', size: '', empty };\n" +
+    "      const labels = Array.from(header.querySelectorAll('thead tr:first-child th')).map(text);");
+  text = replaceRange(text, '      const body = tables.find(', '      const footer = d.drawer.querySelector', '');
+  text = replaceOnce(text, 'return { d, rows, column, roiLabels, page, size };',
+    'return { d, rows, column, roiLabels, page, size, empty };');
+  return replaceOnce(text, 'function taskTotal(table) {',
+    'function taskTotal(table) {\n      if (table.empty) return 0;');
+}
+
+async function waitForChaseMaterials() {
+  let emptySince = null;
+  return waitFor(() => {
+    assertViewport();
+    if (state.stopRequested) throw new Error(state.stopMessage);
+    const { drawer } = context('creative');
+    const live = state.config.planKind === 'live';
+    const sourceReady = live || filterChip(drawer, '素材类型：' + FILTER_LABEL);
+    const video = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))
+      .some(item => visible(item) && item.className.includes('--checked') && exactText(item) === '视频');
+    if (sourceReady && video && !listIsLoading(drawer, visible)) {
+      const tables = Array.from(drawer.querySelectorAll('.main-vmok-plugin-table__container')).filter(table => {
+        if (!visible(table)) return false;
+        const labels = Array.from(table.querySelectorAll('thead th')).map(exactText);
+        return labels.includes('视频') && labels.includes(live ? '视频类型' : '素材类型');
+      });
+      if (tables.length === 1) {
+        const [container] = tables;
+        const rows = Array.from(container.querySelectorAll('tbody tr.main-vmok-plugin-tr')).filter(visible);
+        if (rows.length) return 'rows';
+        if (tableIsExplicitlyEmpty(container, rows, visible, exactText)) {
+          emptySince ??= Date.now();
+          return Date.now() - emptySince >= 500 ? 'empty' : false;
+        }
+      }
+    }
+    emptySince = null;
+    return false;
+  }, '确认当前计划的素材列表有数据或明确为空', 15000);
+}
+
 function adaptChaseHelper(text) {
+  const ready = waitForChaseMaterials.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceOnce(text, "  async function start(manualResume = false, orchestrationId = '') {",
+    ready + "\n\n  async function start(manualResume = false, orchestrationId = '') {");
+  text = replaceOnce(text, "      await ensureSourceFilter();\n      await ensurePageSize(cfg.mode",
+    "      await ensureSourceFilter();\n" +
+    "      if (orchestrationId && !point && !run.groups.length && await waitForChaseMaterials() === 'empty') {\n" +
+    "        run.status = 'stopped_without_submit';\n" +
+    "        run.stopReason = '当前筛选下没有可追投素材';\n" +
+    "        saveJournal();\n" +
+    "        setChaseCheckpoint(cfg, null);\n" +
+    "        state.report = makeReport(run);\n" +
+    "        setPhase(run.stopReason);\n" +
+    "        return;\n" +
+    "      }\n" +
+    "      await ensurePageSize(cfg.mode");
   text = replaceRange(text, "    var radio = unique(Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))",
     "    await waitFor(function () { return taskTable(context('uni_task_center').drawer); }",
     "    const taskLabel = state.config.planKind === 'live' ? '素材/人群追投' : '素材追投';\n" +
@@ -373,6 +478,7 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
   if (replacements !== (name === 'chase' ? 2 : 1)) throw new Error('Unexpected root id references: ' + stem);
   text = text.replaceAll(rootLiteral, "'" + root + "-bundled'");
   if (name === 'speed') text = adaptSpeedHelper(text);
+  if (name === 'governor') text = adaptGovernorHelper(text);
   if (name === 'chase') text = adaptChaseHelper(text);
   return "    mountWithPrivateStorage('" + name + "', function (GM_getValue, GM_setValue, sessionStorage) {" +
     text.split('\n').map((line, i) => i && line ? '    ' + line : line).join('\n') + '    });';
@@ -390,9 +496,14 @@ function build(directory) {
     '// @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js\n' +
     '// @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js\n' +
     '// @run-at       document-idle');
+  text = replaceOnce(text, '// @grant        GM_openInTab',
+    '// @grant        GM_openInTab\n// @grant        GM_addValueChangeListener');
   text = replaceRange(text, '  const helperStates = new Map();', '  const MUTATING_COMMANDS', [
     createHelperRegistry,
     mountWithPrivateStorage,
+    listIsLoading,
+    tableIsExplicitlyEmpty,
+    ownedAccountTabs,
     standaloneBusy,
     standaloneSpeedSubmitting,
     installStandaloneGuard,
@@ -400,6 +511,7 @@ function build(directory) {
     belongsToHandoff,
   ].map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : line).join('\n')).join('\n\n') + '\n\n' +
     '  const helperRegistry = createHelperRegistry();\n\n' +
+    '  const accountTabs = ownedAccountTabs();\n\n' +
     '  const readPeerActivity = installStandaloneGuard();\n\n' +
     '  function mountHelpers() {\n' +
     '    if (helperRegistry.size()) return;\n' +
@@ -525,6 +637,24 @@ function build(directory) {
     "          cur.status = result?.skipped ? 'skipped' : 'done';");
   text = replaceOnce(text, "          runLog(run, '完成：' + cur.title",
     "          runLog(run, (result?.skipped ? '跳过：' : '完成：') + cur.title");
+  text = replaceOnce(text, "return { note: (isDry() ? '演练：' : '') + '符合条件 ' + pv.count + ' 条' + pageNote };",
+    "return { skipped: pv.count === 0, note: (isDry() ? '演练：' : '') +\n" +
+    "          (pv.total === 0 ? '当前计划没有素材追投任务' : '符合条件 ' + pv.count + ' 条' + pageNote) };");
+  text = replaceOnce(text, "last.status === 'verified' || last.status === 'stopped_without_submit'",
+    "last.status === 'verified' || (last.status === 'stopped_without_submit' && last.groups === 0 && !st.checkpoint)");
+  text = replaceOnce(text, "return { note: last.status === 'verified'",
+    "return { skipped: last.status === 'stopped_without_submit', note: last.status === 'verified'");
+  text = replaceOnce(text, "    const run = newRun(0, '', ui.dry);",
+    "    const run = newRun(0, '', ui.dry);\n    run.closeTabTicket = crypto.randomUUID();");
+  text = replaceOnce(text, "    GM_openInTab('https://agent.oceanengine.com/agent/redirect/eshop?accountId='",
+    "    accountTabs.open(run, 'https://agent.oceanengine.com/agent/redirect/eshop?accountId='");
+  text = replaceOnce(text, "  // 其他标签页修改了运行记录时刷新界面\n",
+    "  // 先在脚本存储中保留报告，再关闭本页创建的工作标签页。\n" +
+    "  if (typeof GM_addValueChangeListener === 'function') {\n" +
+    "    GM_addValueChangeListener(RUN_KEY, (_key, _old, run) => accountTabs.finish(run));\n" +
+    "  }\n");
+  text = replaceOnce(text, "    const sig = run ? run.id + run.status",
+    "    accountTabs.finish(run);\n    const sig = run ? run.id + run.status");
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }

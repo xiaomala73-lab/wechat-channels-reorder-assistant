@@ -4,7 +4,7 @@
 
 ## 安装与订阅
 
-**Windows 正式版安装入口** · [千川总控 v0.2.6（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.7（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
 此版兼容桌面 Tampermonkey 5.5.1。三个独立助手可以保持启用，并且可在总控完成或暂停后单独执行。总控遇到当前标签页已有独立调速运行时，会在新标签页继续。安装后刷新方舟和千川，首次运行保留「演练模式」。
 
@@ -13,6 +13,10 @@
 调速首轮提交后，连续两次未核对到任务时会刷新页面一次，再按原任务名、预算和时长核对。停在提交结果待核对时，「从断点继续」会继续核对同一条任务。
 
 更新时直接覆盖安装并保留原千川标签页。目标直播计划已有在投的一键调速任务时，第 1 步自动跳过。直播追投会在「素材/人群追投」核查。停在已经提交的追投步骤时，点击「从断点继续」会核对原任务，确认后继续后面的步骤。
+
+调控表明确为空、本页没有符合条件的任务，或追投确认没有可提交的素材时，总控记录原因并跳到下一步。列表加载超时和提交结果待核对会保留当前断点。
+
+从方舟开始的新一轮全部完成后，总控自动关闭这一轮打开的千川工作标签页，方舟保留报告。运行期间请保留启动页，手动打开的千川标签页可以继续使用。
 
 下表中的 v0.2.0 是分体版，需要桌面 Tampermonkey 5.6 和三个配套助手。
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.6
+// @version      0.2.7
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -13,6 +13,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_openInTab
+// @grant        GM_addValueChangeListener
 // @grant        GM_setClipboard
 // ==/UserScript==
 
@@ -31,7 +32,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.6';
+  const VERSION = '0.2.7';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -472,6 +473,44 @@
     init(get, set, session);
   }
 
+  function listIsLoading(scope, isVisible) {
+    return Array.from(scope.querySelectorAll(
+      '.main-vmok-plugin-spin__block, .main-vmok-plugin-spin__block-mask'
+    )).some(isVisible);
+  }
+
+  function tableIsExplicitlyEmpty(container, rows, isVisible, readText) {
+    if (rows.length) return false;
+    const markers = Array.from(container.querySelectorAll('.main-vmok-plugin-table__empty-wrapper')).filter(isVisible);
+    if (markers.length === 1) {
+      const marker = markers[0];
+      const messages = Array.from(marker.querySelectorAll('.main-vmok-plugin-oc-msg')).filter(isVisible);
+      const emptyText = /^(?:哎呀[,，]?\s*)?暂无(?:数据|素材|任务)[。！!]?$/u;
+      if ([marker, ...messages].some(element => emptyText.test(readText(element)))) return true;
+    }
+    const footers = Array.from(container.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper')).filter(isVisible);
+    return footers.length === 1 && /(?:^|\s)共\s*0\s*条(?:任务|记录|素材)?(?:\s|$)/u.test(readText(footers[0]));
+  }
+
+  function ownedAccountTabs() {
+    let owned = null;
+
+    function open(run, url, options) {
+      const tab = GM_openInTab(url, options);
+      if (typeof tab?.close === 'function') owned = { id: run.id, ticket: run.closeTabTicket, tab };
+    }
+
+    function finish(run) {
+      if (run?.status !== 'done' || !owned || owned.id !== run.id || owned.ticket !== run.closeTabTicket) return;
+      const { tab } = owned;
+      owned = null;
+      try { if (!tab.closed) tab.close(); }
+      catch (error) { console.warn('无法自动关闭总控打开的千川标签页', error); }
+    }
+
+    return { open, finish };
+  }
+
   function standaloneBusy(name) {
     const root = document.getElementById(HELPERS[name].root);
     const stop = root?.shadowRoot?.getElementById('stop');
@@ -544,16 +583,20 @@
     const url = new URL(qcPlanUrl(accountId, 2));
     url.searchParams.set('qcOrchTab', token);
     const owner = run.tab;
+    const previousTicket = run.closeTabTicket;
     run.tab = '';
     run.handoff = { token, from: TAB };
+    run.closeTabTicket = token;
     run.claimUntil = Date.now() + 3 * 60000;
     run.phase = '独立调速助手保留在当前页，总控在新标签页继续';
     runLog(run, run.phase);
     saveRun(run);
-    try { GM_openInTab(url.href, { active: true, insert: true, setParent: false }); }
+    try { accountTabs.open(run, url.href, { active: true, insert: true, setParent: false }); }
     catch (error) {
       run.tab = owner;
       delete run.handoff;
+      if (previousTicket) run.closeTabTicket = previousTicket;
+      else delete run.closeTabTicket;
       saveRun(run);
       throw error;
     }
@@ -566,6 +609,8 @@
   }
 
   const helperRegistry = createHelperRegistry();
+
+  const accountTabs = ownedAccountTabs();
 
   const readPeerActivity = installStandaloneGuard();
 
@@ -2282,6 +2327,13 @@
           const tables = Array.from(d.drawer.querySelectorAll('table.main-vmok-plugin-table')).filter(visible);
           const header = tables.find(t => Array.from(t.querySelectorAll('thead th')).some(x => text(x) === '任务名称'));
           if (!header) throw new Error('任务表表头未加载');
+          if (listIsLoading(d.drawer, visible)) throw new Error('任务数据仍在加载');
+          const container = header.closest('.main-vmok-plugin-table__container');
+          if (!container || !d.drawer.contains(container)) throw new Error('未定位到当前任务表容器');
+          const rows = Array.from(container.querySelectorAll('tbody tr.main-vmok-plugin-tr')).filter(visible);
+          const empty = normalView && tableIsExplicitlyEmpty(container, rows, visible, text);
+          if (!rows.length && !empty) throw new Error('任务数据仍在加载');
+          if (empty) return { d, rows, column: {}, roiLabels: [], page: '1', size: '', empty };
           const labels = Array.from(header.querySelectorAll('thead tr:first-child th')).map(text);
           const required = d.kind === 'live' ? ['任务名称', '调控状态', '调控预算(元)', '调控消耗'] :
             ['任务名称', '调控状态', '调控综合成本', '调控消耗'];
@@ -2301,15 +2353,12 @@
           }
           if (d.kind === 'live' && !roiLabels.includes('调控支付ROI')) throw new Error('任务表缺少“调控支付ROI”列');
           if (d.kind === 'product' && !roiLabels.length) throw new Error('任务表没有可用的调控 ROI 列');
-          const body = tables.find(t => t !== header && t.querySelector('tbody tr.main-vmok-plugin-tr'));
-          if (!body && !/共\s*0\s*条/.test(text(d.drawer))) throw new Error('任务数据仍在加载');
-          const rows = body ? Array.from(body.querySelectorAll('tbody tr.main-vmok-plugin-tr')) : [];
           const footer = d.drawer.querySelector('.main-vmok-plugin-oc-pagination-wrapper');
           const active = footer && footer.querySelector('.main-vmok-plugin-page-turner__item--active');
           const page = active ? text(active) : '1';
           const sizeInput = footer && footer.querySelector('.main-vmok-plugin-select--xs input');
           const size = sizeInput ? sizeInput.value : '';
-          return { d, rows, column, roiLabels, page, size };
+          return { d, rows, column, roiLabels, page, size, empty };
         }
         function readRows(table) {
           return table.rows.map(row => {
@@ -2498,6 +2547,7 @@
           return rowsById(table);
         }
         function taskTotal(table) {
+          if (table.empty) return 0;
           const totals = new Set(Array.from(text(table.d.drawer).matchAll(/共\s*([0-9,]+)\s*条(?:任务|记录)/g),
             m => Number(m[1].replace(/,/g, ''))));
           return totals.size === 1 ? [...totals][0] : null;
@@ -5725,6 +5775,37 @@
         }
       }
 
+      async function waitForChaseMaterials() {
+        let emptySince = null;
+        return waitFor(() => {
+          assertViewport();
+          if (state.stopRequested) throw new Error(state.stopMessage);
+          const { drawer } = context('creative');
+          const live = state.config.planKind === 'live';
+          const sourceReady = live || filterChip(drawer, '素材类型：' + FILTER_LABEL);
+          const video = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))
+            .some(item => visible(item) && item.className.includes('--checked') && exactText(item) === '视频');
+          if (sourceReady && video && !listIsLoading(drawer, visible)) {
+            const tables = Array.from(drawer.querySelectorAll('.main-vmok-plugin-table__container')).filter(table => {
+              if (!visible(table)) return false;
+              const labels = Array.from(table.querySelectorAll('thead th')).map(exactText);
+              return labels.includes('视频') && labels.includes(live ? '视频类型' : '素材类型');
+            });
+            if (tables.length === 1) {
+              const [container] = tables;
+              const rows = Array.from(container.querySelectorAll('tbody tr.main-vmok-plugin-tr')).filter(visible);
+              if (rows.length) return 'rows';
+              if (tableIsExplicitlyEmpty(container, rows, visible, exactText)) {
+                emptySince ??= Date.now();
+                return Date.now() - emptySince >= 500 ? 'empty' : false;
+              }
+            }
+          }
+          emptySince = null;
+          return false;
+        }, '确认当前计划的素材列表有数据或明确为空', 15000);
+      }
+
       async function start(manualResume = false, orchestrationId = '') {
         if (state.busy) return;
         try { if (manualResume !== true) readFormSnapshot(); } catch (error) { setPhase('开始前检查失败：' + error.message); return; }
@@ -5821,6 +5902,15 @@
             dateRange: new URL(location.href).searchParams.get('dateRange')});
           setPhase('设置素材筛选和排序');
           await ensureSourceFilter();
+          if (orchestrationId && !point && !run.groups.length && await waitForChaseMaterials() === 'empty') {
+            run.status = 'stopped_without_submit';
+            run.stopReason = '当前筛选下没有可追投素材';
+            saveJournal();
+            setChaseCheckpoint(cfg, null);
+            state.report = makeReport(run);
+            setPhase(run.stopReason);
+            return;
+          }
           await ensurePageSize(cfg.mode === 'roi' ? roiPageSize() : (cfg.planKind === 'live' ? 100 : 20));
           await ensureSort(cfg.mode === 'roi' ? '综合营销ROI' : '创建时间');
           if (manualResume === true && point.page) await restoreChasePage(point.page);
@@ -6364,7 +6454,8 @@
       log('符合条件 ' + pv.count + ' 条' + (pv.count ? '（' + pv.ids.join(', ') + '）' : '') + pageNote);
       if (!pv.count || isDry()) {
         await closeHelper('governor');
-        return { note: (isDry() ? '演练：' : '') + '符合条件 ' + pv.count + ' 条' + pageNote };
+        return { skipped: pv.count === 0, note: (isDry() ? '演练：' : '') +
+          (pv.total === 0 ? '当前计划没有素材追投任务' : '符合条件 ' + pv.count + ' 条' + pageNote) };
       }
       const { result } = await helperCall('governor', 'execute', { expected: pv, orchestrationId: target.orchestrationId },
         15 * 60000, { sub: 'executing', ids: pv.ids });
@@ -6455,9 +6546,9 @@
       if (!matchingTarget(last, target) || last.manuallyClosed || last.pending) {
         throw new Error('追投结果需核对：' + (last?.stopReason || st.phase || '没有匹配的运行记录'));
       }
-      if (last.status === 'verified' || last.status === 'stopped_without_submit') {
+      if (last.status === 'verified' || (last.status === 'stopped_without_submit' && last.groups === 0 && !st.checkpoint)) {
         await closeHelper('chase');
-        return { note: last.status === 'verified' ? '已核查 ' + last.verified + '/' + last.groups + ' 组' :
+        return { skipped: last.status === 'stopped_without_submit', note: last.status === 'verified' ? '已核查 ' + last.verified + '/' + last.groups + ' 组' :
           '本轮未提交' + (last.stopReason ? '（' + last.stopReason + '）' : '') };
       }
       if (last.status === 'needs_review' && st.checkpoint?.runId === last.id &&
@@ -6767,19 +6858,24 @@
     const old = loadRun();
     if (old && old.status === 'running') return;
     const run = newRun(0, '', ui.dry);
+    run.closeTabTicket = crypto.randomUUID();
     ui.dry = true;
     runLog(run, (run.dryRun ? '【演练】' : '') + '从巨量方舟启动；打开千川户 ' + run.accountId);
     run.phase = '已打开新标签页，等待千川页面接管';
     saveRun(run);
-    GM_openInTab('https://agent.oceanengine.com/agent/redirect/eshop?accountId=' + encodeURIComponent(run.accountId),
+    accountTabs.open(run, 'https://agent.oceanengine.com/agent/redirect/eshop?accountId=' + encodeURIComponent(run.accountId),
       { active: true, insert: true, setParent: true });
   }
 
   render();
-  // 其他标签页修改了运行记录时刷新界面
+  // 先在脚本存储中保留报告，再关闭本页创建的工作标签页。
+  if (typeof GM_addValueChangeListener === 'function') {
+    GM_addValueChangeListener(RUN_KEY, (_key, _old, run) => accountTabs.finish(run));
+  }
   let lastSeen = '';
   setInterval(() => {
     const run = loadRun();
+    accountTabs.finish(run);
     const sig = run ? run.id + run.status + run.idx + run.logs.length + (run.tab || '') : '';
     if (sig !== lastSeen) { lastSeen = sig; render(); }
   }, 1500);

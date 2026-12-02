@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.11
+// @version      0.2.12
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.11';
+  const VERSION = '0.2.12';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -1294,6 +1294,35 @@
         }, shortcutLabel + '的调控任务列表刷新', 20000);
         log('已将当前计划的一键调速任务开始时间筛选为 ' + today);
       }
+      async function clearSpeedTaskSearch(drawer) {
+        const searchInput = () => {
+          const inputs = Array.from(drawer.querySelectorAll('input[placeholder="输入任务名称或ID搜索"]')).filter(visible);
+          if (inputs.length > 1) throw new Error('调速任务名称搜索框出现多个');
+          return inputs[0] || null;
+        };
+        const input = await wait(searchInput, '调速任务名称搜索框', 10000);
+        if (!input.value.trim()) return;
+        const scope = input.closest('.main-vmok-plugin-oc-filter-input-filter');
+        if (!scope) throw new Error('无法定位调速任务名称筛选的清除按钮');
+        const findClear = () => {
+          const controls = Array.from(scope.querySelectorAll('.main-vmok-plugin-input__clear--show')).filter(visible);
+          if (controls.length > 1) throw new Error('调速任务名称筛选的清除按钮出现多个');
+          return controls[0] || null;
+        };
+        input.focus();
+        try {
+          await wait(findClear, '调速任务名称筛选的清除按钮', 5000);
+          await click(findClear, '清空已保留的调速任务名筛选');
+          await wait(() => {
+            const current = searchInput();
+            return current && !current.value.trim() && !speedTaskListLoading(drawer);
+          }, '清空调速任务名称筛选并刷新列表', 15000);
+          log('已清空旧任务名筛选，按目标日期核对调速列表');
+        } finally {
+          if (document.activeElement === input) input.blur();
+        }
+      }
+
       async function openTasks() {
         const where = await wait(() => {
           try { return assertIdentity(); } catch (_) { return null; }
@@ -1330,6 +1359,7 @@
           return option || null;
         }, '一键调速标签');
         if (!speed.className.includes('--checked')) await click(speed, '一键调速列表');
+        await clearSpeedTaskSearch(drawer);
         await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);
         return drawer;
       }
@@ -1588,7 +1618,8 @@
         run.confirmed.push({ name: hit.name, id: hit.id, budgetCents: hit.budgetCents, createdAt: hit.createdAt });
         run.pending = null;
         run.lastTodayCents = scan.totalCents;
-        stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');
+        stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对' +
+          (hit.state ? '，平台显示：' + hit.state : ''), 'complete');
       }
 
       async function verifyPending() {

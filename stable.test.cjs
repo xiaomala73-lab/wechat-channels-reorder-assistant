@@ -123,7 +123,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.11$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.12$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -216,6 +216,34 @@ test('Windows pauses for verification or submission popups and preserves mid-sub
   await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
   assert.deepEqual(page.calls, ['×']);
   assert.equal(page.run.steps[1].sub, 'started');
+});
+
+test('Windows speed clears a retained task-name filter with the drawer’s own control', async () => {
+  const start = script.indexOf('async function clearSpeedTaskSearch(');
+  const end = script.indexOf('async function openTasks()', start);
+  const calls = [];
+  const document = { activeElement: null };
+  const input = {
+    value: 'QCS_yesterday',
+    focus() { document.activeElement = input; calls.push('focus'); },
+    blur() { document.activeElement = null; calls.push('blur'); },
+    closest: selector => selector === '.main-vmok-plugin-oc-filter-input-filter' ? scope : null,
+  };
+  const control = {};
+  const scope = { querySelectorAll: () => document.activeElement === input ? [control] : [] };
+  const drawer = { querySelectorAll: selector => selector.startsWith('input[placeholder=') ? [input] : [] };
+  const clear = vm.runInNewContext(script.slice(start, end) + '\nclearSpeedTaskSearch;', {
+    document, visible: () => true,
+    wait: async probe => { const result = probe(); assert.ok(result); return result; },
+    click: find => { assert.equal(find(), control); calls.push('clear'); input.value = ''; },
+    speedTaskListLoading: () => false,
+    log: () => calls.push('log'),
+  });
+  await clear(drawer);
+  assert.equal(input.value, '');
+  assert.deepEqual(calls, ['focus', 'clear', 'log', 'blur']);
+  await clear(drawer);
+  assert.equal(calls.length, 4);
 });
 
 test('on Ark, the installed script can start a dry run with the stable GM APIs only', () => {
@@ -1044,7 +1072,7 @@ test('manual continuation rechecks only the exact stored first-round task and ke
   assert.ok(begin >= 0 && end > begin && recheckStart >= 0 && recheckEnd > recheckStart);
   const task = {
     id: '1880000000000001', name: 'QCS_fixture_first_round',
-    day: '2026-12-01', budgetCents: 20000, hours: 2, mode: '一键起量', goal: '直播间购买',
+    day: '2026-12-01', budgetCents: 20000, hours: 2, mode: '一键起量', goal: '直播间购买', state: '调控中',
     createdAt: Date.parse('2026-12-01T09:30:00+08:00'),
   };
   const target = { accountId: '1835686976036939', planId: '1837421927864619', orchestrationId: 'original-1' };
@@ -1085,6 +1113,7 @@ test('manual continuation rechecks only the exact stored first-round task and ke
   assert.equal(run.pending, null);
   assert.equal(run.confirmed[0].id, task.id);
   assert.match(reason, /已按原任务名称、预算和时长核对/);
+  assert.match(reason, /平台显示：调控中/);
   assert.equal(reads, 3);
 });
 

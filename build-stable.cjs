@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.11';
+const windowsVersion = '0.2.12';
 const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
@@ -756,6 +756,46 @@ function adaptAndroidSpeed(text) {
     "stopRun('首轮任务 ' + hit.id + ' 已核对' + (hit.state ? '，平台显示：' + hit.state : ''), 'complete');");
 }
 
+async function clearSpeedTaskSearch(drawer) {
+  const searchInput = () => {
+    const inputs = Array.from(drawer.querySelectorAll('input[placeholder="输入任务名称或ID搜索"]')).filter(visible);
+    if (inputs.length > 1) throw new Error('调速任务名称搜索框出现多个');
+    return inputs[0] || null;
+  };
+  const input = await wait(searchInput, '调速任务名称搜索框', 10000);
+  if (!input.value.trim()) return;
+  const scope = input.closest('.main-vmok-plugin-oc-filter-input-filter');
+  if (!scope) throw new Error('无法定位调速任务名称筛选的清除按钮');
+  const findClear = () => {
+    const controls = Array.from(scope.querySelectorAll('.main-vmok-plugin-input__clear--show')).filter(visible);
+    if (controls.length > 1) throw new Error('调速任务名称筛选的清除按钮出现多个');
+    return controls[0] || null;
+  };
+  input.focus();
+  try {
+    await wait(findClear, '调速任务名称筛选的清除按钮', 5000);
+    await click(findClear, '清空已保留的调速任务名筛选');
+    await wait(() => {
+      const current = searchInput();
+      return current && !current.value.trim() && !speedTaskListLoading(drawer);
+    }, '清空调速任务名称筛选并刷新列表', 15000);
+    log('已清空旧任务名筛选，按目标日期核对调速列表');
+  } finally {
+    if (document.activeElement === input) input.blur();
+  }
+}
+
+function adaptWindowsSpeed(text) {
+  const clear = clearSpeedTaskSearch.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceOnce(text, '  async function openTasks() {', clear + '\n\n  async function openTasks() {');
+  text = replaceOnce(text, "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);",
+    "    await clearSpeedTaskSearch(drawer);\n" +
+    "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);");
+  return replaceOnce(text, "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');",
+    "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对' +\n" +
+    "      (hit.state ? '，平台显示：' + hit.state : ''), 'complete');");
+}
+
 function packageHelper(directory, [name, stem, currentVersion, nextFunction, root], android) {
   let text = source(directory, stem, currentVersion);
   if (!text.includes('// @version      ' + currentVersion)) throw new Error('Unexpected helper version: ' + stem);
@@ -770,6 +810,7 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
   if (replacements !== (name === 'chase' ? 2 : 1)) throw new Error('Unexpected root id references: ' + stem);
   text = text.replaceAll(rootLiteral, "'" + root + "-bundled'");
   if (name === 'speed') text = adaptSpeedHelper(text);
+  if (name === 'speed' && !android) text = adaptWindowsSpeed(text);
   if (name === 'governor') text = adaptGovernorHelper(text);
   if (name === 'chase') text = adaptChaseHelper(text);
   if (android) {

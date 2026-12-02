@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.10
+// @version      0.2.11
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.10';
+  const VERSION = '0.2.11';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -1489,8 +1489,10 @@
         assertLease();
         if (localDay() !== run.day) throw new Error('核对期间已跨日，保留原首轮待核对记录');
         phase('按原任务名称只读核对调速首轮，不重复提交');
-        const canRefresh = run.status === 'submitting' && !run.verificationRefresh;
-        if (canRefresh) await new Promise(resolve => setTimeout(resolve, VERIFY_RETRY_MS));
+        if (run.status === 'submitting' && !run.verificationRefresh) {
+          phase('等待千川同步首轮任务，稍后只读核对一次');
+          await new Promise(resolve => setTimeout(resolve, 12000));
+        }
         let scan, loadingIssue = '';
         try {
           scan = await scanToday();
@@ -1500,15 +1502,6 @@
         }
         assertLease();
         const hit = scan ? pendingHit(run, scan) : null;
-        if (!hit && canRefresh) {
-          assertIdentity();
-          run.verificationRefresh = { requestedAt: Date.now() };
-          saveRun();
-          phase('刷新一次千川页面，再只读核对原首轮任务');
-          location.reload();
-          await new Promise(resolve => setTimeout(resolve, 12000));
-          throw new Error('刷新尚未完成，保留原首轮任务待核对');
-        }
         if (!hit) {
           throw new Error('未核对到原首轮任务「' + run.pending.name + '」（预算 ' + yuan(run.pending.budgetCents) +
             ' 元，时长 ' + run.hours + ' 小时）' + (loadingIssue ? '，' + loadingIssue : '') + '，保留待核对记录');
@@ -1516,7 +1509,7 @@
         run.confirmed.push({ name: hit.name, id: hit.id, budgetCents: hit.budgetCents, createdAt: hit.createdAt });
         run.pending = null;
         run.lastTodayCents = scan.totalCents;
-        stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');
+        stopRun('首轮任务 ' + hit.id + ' 已核对' + (hit.state ? '，平台显示：' + hit.state : ''), 'complete');
       }
 
       async function verifyPending() {
@@ -3591,25 +3584,129 @@
         return actual;
       }
 
-      function materialTable(drawer) {
-        var head = unique(drawer.querySelectorAll('.main-vmok-plugin-table__head-wrapper table'), '素材表头');
-        var body = unique(drawer.querySelectorAll('.main-vmok-plugin-table__body-wrapper table'), '素材表体');
-        var headers = Array.from(head.querySelectorAll('thead tr:first-child th')).map(function (th) { return exactText(th).replace(/\s+/g, ''); });
-        if (!(state.config.planKind === 'live' ? headers.includes('视频类型') && headers.includes('素材追投') && headers.includes('视频') :
-          headers.includes('素材类型')) || !headers.includes('创建时间') ||
-            (state.config.mode === 'roi' && !materialRoiLabel(headers))) {
-          throw new Error('素材表列已改变');
+      function tableLayoutVisible(el) {
+        if (!el || !el.isConnected) return false;
+        for (var node = el; node && node.nodeType === 1; node = node.parentElement) {
+          var style = getComputedStyle(node);
+          if (style.display === 'none' || style.visibility === 'hidden' || node.hidden ||
+              node.getAttribute('aria-hidden') === 'true') return false;
         }
+        // Some Android table wrappers have a zero-sized box although their cells are laid out.
+        return visible(el) || Array.from(el.querySelectorAll('th, td, input, button')).some(visible);
+      }
+
+      function materialHeaderCells(head) {
+        return Array.from(head.querySelectorAll('thead tr')).map(function (tr) {
+          return Array.from(tr.querySelectorAll(':scope > th'));
+        }).sort(function (a, b) { return b.length - a.length; })[0] || [];
+      }
+
+      function materialHeaderCheckbox(table) {
+        // Android may render the header and all material rows inside the same table.
+        // Scope to the actual first header cell; never include tbody checkboxes.
+        var cells = materialHeaderCells(table.head);
+        if (!cells.length) throw new Error('\u7D20\u6750\u8868\u5934\u7B2C\u4E00\u5217\u5C1A\u672A\u52A0\u8F7D');
+        return unique(cells[0].querySelectorAll('input[type="checkbox"]'), '\u7D20\u6750\u8868\u5934\u5168\u9009');
+      }
+
+      function materialHeaderText(th) {
+        var label = exactText(th).replace(/\s+/g, '');
+        // New live UI renamed the audit column. Keep the cell index and all status checks.
+        return label === '\u7D20\u6750\u72B6\u6001' ? '\u5BA1\u6838\u72B6\u6001' : label;
+      }
+
+      function materialTable(drawer) {
+        var required = state.config.planKind === 'live' ? ['\u89C6\u9891\u7C7B\u578B', '\u7D20\u6750\u8FFD\u6295', '\u89C6\u9891'] : [];
+        required.push('\u521B\u5EFA\u65F6\u95F4');
+        required.push('\u64CD\u4F5C', '\u5BA1\u6838\u72B6\u6001');
+        var tables = Array.from(drawer.querySelectorAll('table')).filter(tableLayoutVisible);
+        var candidates = tables.map(function (head) {
+          return { head: head, headers: materialHeaderCells(head).map(materialHeaderText) };
+        }).filter(function (table) {
+          return (state.config.mode !== 'roi' || !!materialRoiLabel(table.headers)) &&
+            required.every(function (label) { return table.headers.includes(label); }) &&
+            (table.headers.includes('\u89C6\u9891') || table.headers.includes('\u7D20\u6750\u7C7B\u578B'));
+        });
+        if (!candidates.length) {
+          var observed = tables.map(function (table) {
+            return materialHeaderCells(table).map(materialHeaderText).join('|');
+          }).filter(Boolean).join(' / ');
+          throw new Error('\u672A\u8BC6\u522B\u5B8C\u6574\u7D20\u6750\u8868\u5934\uFF1Btable=' + tables.length +
+            '\uFF1B\u5217=' + (observed.slice(0, 700) || '\u65E0') +
+            '\uFF1B\u9700\u8981=' + required.join('|'));
+        }
+        var pairs = [];
+        candidates.forEach(function (candidate) {
+          // Prefer the nearest table container, so the background plan list or a fixed-column
+          // clone can never be paired with an unrelated material header.
+          for (var root = candidate.head; root && drawer.contains(root); root = root.parentElement) {
+            var nearby = root === candidate.head ? [root] : Array.from(root.querySelectorAll('table'));
+            var bodies = nearby.filter(function (body) {
+              if (!tableLayoutVisible(body)) return false;
+              var rows = Array.from(body.querySelectorAll('tbody tr')).filter(visible);
+              return rows.length && rows.every(function (row) {
+                var cells = Array.from(row.querySelectorAll(':scope > td'));
+                return cells.length === candidate.headers.length &&
+                  /\u7D20\u6750\s*ID[\uFF1A:]\s*\d+/.test(exactText(row));
+              });
+            });
+            if (bodies.length) {
+              bodies.forEach(function (body) {
+                pairs.push({ head: candidate.head, body: body, headers: candidate.headers });
+              });
+              break;
+            }
+            if (root === drawer) break;
+          }
+        });
+        if (!pairs.length) throw new Error('\u7D20\u6750\u8868\u5934\u5DF2\u8BC6\u522B\uFF0C\u7B49\u5F85\u5217\u6570\u5339\u914D\u7684\u7D20\u6750\u884C');
+        var signatures = new Set(pairs.map(function (pair) {
+          return pair.headers.join('|') + ':' + Array.from(pair.body.querySelectorAll('tbody tr')).filter(visible)
+            .map(function (row) { return (exactText(row).match(/\u7D20\u6750\s*ID[\uFF1A:]\s*(\d+)/) || [])[1]; }).join('|');
+        }));
+        if (signatures.size !== 1) throw new Error('\u627E\u5230\u591A\u4E2A\u4E0D\u4E00\u81F4\u7684\u7D20\u6750\u8868\uFF0C\u7B49\u5F85\u9875\u9762\u5237\u65B0');
+        var head = pairs[0].head;
+        var body = pairs[0].body;
+        var headers = pairs[0].headers;
+        var missing = required.filter(function (label) { return !headers.includes(label); });
+        if (state.config.planKind !== 'live' && !headers.includes('\u89C6\u9891') && !headers.includes('\u7D20\u6750\u7C7B\u578B')) {
+          missing.push('\u89C6\u9891\u6216\u7D20\u6750\u7C7B\u578B');
+        }
+        if (missing.length) throw new Error('\u7D20\u6750\u8868\u7F3A\u5C11\u5217\u201C' + missing.join('\u3001') + '\u201D\uFF1B\u5F53\u524D\u8868\u5934\uFF1A' + headers.join('\u3001'));
         return { head: head, body: body, headers: headers };
+      }
+
+      function materialPageSizeInput(footer) {
+        var inputs = Array.from(footer.querySelectorAll('input[readonly]')).filter(function (input) {
+          return tableLayoutVisible(input) && /^\d+\s*\u6761\s*\/\s*\u9875$/.test((input.value || '').trim());
+        });
+        return unique(inputs, '\u6BCF\u9875\u6761\u6570');
+      }
+
+      function materialPagination(drawer) {
+        var legacy = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'))
+          .filter(tableLayoutVisible);
+        if (legacy.length === 1) return legacy[0];
+        if (legacy.length > 1) throw new Error('\u5F53\u524D\u62BD\u5C49\u5185\u6709\u591A\u4E2A\u7D20\u6750\u5206\u9875\u680F');
+        var candidates = Array.from(drawer.querySelectorAll('[class*="pagination"], [class*="Pagination"]'))
+          .filter(function (el) {
+            if (!tableLayoutVisible(el) || !/\u5171\s*\d+\s*\u6761\u8BB0\u5F55/.test(exactText(el))) return false;
+            try { return !!materialPageSizeInput(el); } catch (_) { return false; }
+          });
+        var innermost = candidates.filter(function (el) {
+          return !candidates.some(function (other) { return other !== el && el.contains(other); });
+        });
+        return unique(innermost, '\u7D20\u6750\u5206\u9875\u680F');
       }
 
       function activeSort(table, label) {
         label = materialSortLabel(table, label);
-        var candidates = Array.from(table.head.querySelectorAll('thead tr:first-child th')).filter(function (th) {
-          return exactText(th).replace(/\s+/g, '') === label;
+        var candidates = materialHeaderCells(table.head).filter(function (th) {
+          return materialHeaderText(th) === label;
         });
-        var th = unique(candidates, label + '列');
-        return !!th.querySelector('.main-vmok-plugin-th__sorter-down--active');
+        var th = unique(candidates, label + '\u5217');
+        return th.getAttribute('aria-sort') === 'descending' ||
+          !!th.querySelector('[class*="sorter-down--active"]');
       }
 
       function sortedPageSignature(label) {
@@ -3619,9 +3716,9 @@
         if (!activeSort(table, label)) return '';
         var column = table.headers.indexOf(label);
         if (column < 0) return '';
-        var footer = unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
-        var countMatch = exactText(footer).match(/共\s*(\d+)\s*条记录/);
-        var sizeInput = unique(footer.querySelectorAll('.main-vmok-plugin-page-select input[readonly]'), '每页条数');
+        var footer = materialPagination(drawer);
+        var countMatch = exactText(footer).match(/\u5171\s*(\d+)\s*\u6761\u8BB0\u5F55/);
+        var sizeInput = materialPageSizeInput(footer);
         var size = Number((sizeInput.value || '').match(/^\d+/)?.[0]);
         if (!countMatch || !Number.isInteger(size) || size < 1) return '';
         var expected = Math.min(size, Number(countMatch[1]) - (pageNumber(drawer) - 1) * size);
@@ -3633,12 +3730,12 @@
           var cells = Array.from(rows[i].querySelectorAll(':scope > td'));
           if (cells.length !== table.headers.length) return '';
           var raw = exactText(cells[column]);
-          var id = (exactText(cells[1]).match(/素材ID[：:]\s*(\d+)/) || [])[1];
+          var id = (exactText(cells[1]).match(/\u7D20\u6750ID[\uFF1A:]\s*(\d+)/) || [])[1];
           if (!id) return '';
           signature.push(id + ':' + raw);
           var value;
           if (MATERIAL_ROI_LABELS.includes(label)) {
-            if (/^[-—–\/]*$/.test(raw) || raw === '暂无数据') continue;
+            if (/^[-\u2014\u2013\/]*$/.test(raw) || raw === '\u6682\u65E0\u6570\u636E') continue;
             value = Number(raw.replace(/,/g, ''));
             if (!Number.isFinite(value)) continue;
           } else {
@@ -3657,7 +3754,7 @@
         var stableSince = 0;
         await waitFor(function () {
           var signature = '';
-          try { signature = sortedPageSignature(label); } catch (_) { /* 页面切换中的短暂空表 */ }
+          try { signature = sortedPageSignature(label); } catch (_) { /* \u9875\u9762\u5207\u6362\u4E2D\u7684\u77ED\u6682\u7A7A\u8868 */ }
           if (!signature) { lastSignature = ''; return false; }
           if (signature !== lastSignature) {
             lastSignature = signature;
@@ -3665,7 +3762,7 @@
             return false;
           }
            return Date.now() - stableSince >= 1500;
-        }, label + '降序及整页数据稳定', 12000);
+        }, label + '\u964D\u5E8F\u53CA\u6574\u9875\u6570\u636E\u7A33\u5B9A', 12000);
       }
 
       async function ensureSort(label) {
@@ -3677,51 +3774,57 @@
           saveJournal();
         }
         if (!activeSort(table, label)) {
-          var th = unique(Array.from(table.head.querySelectorAll('thead tr:first-child th')).filter(function (el) {
-            return exactText(el).replace(/\s+/g, '') === label;
-          }), label + '排序列');
-          var down = unique(th.querySelectorAll('.main-vmok-plugin-th__sorter-down'), label + '降序箭头');
-          await safeClick(down, label + '降序箭头');
+          var th = unique(materialHeaderCells(table.head).filter(function (el) {
+            return materialHeaderText(el) === label;
+          }), label + '\u6392\u5E8F\u5217');
+          var down = unique(th.querySelectorAll('[class*="sorter-down"]'), label + '\u964D\u5E8F\u7BAD\u5934');
+          await safeClick(down, label + '\u964D\u5E8F\u7BAD\u5934');
         }
         await waitForStableSort(label);
-        addLog('已确认“' + label + '降序”及整页数据稳定');
+        addLog('\u5DF2\u786E\u8BA4\u201C' + label + '\u964D\u5E8F\u201D\u53CA\u6574\u9875\u6570\u636E\u7A33\u5B9A');
       }
 
       async function ensurePageSize(size) {
+        var lastIssue = '\u7D20\u6750\u8868\u683C\u4ECD\u5728\u52A0\u8F7D';
         var ready = await waitFor(function () {
           try {
             var drawer = context('creative').drawer;
             materialTable(drawer);
-            var footer = unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
-            var input = unique(footer.querySelectorAll('.main-vmok-plugin-page-select input[readonly]'), '每页条数');
+            var footer = materialPagination(drawer);
+            var input = materialPageSizeInput(footer);
             return { footer: footer, input: input };
-          } catch (_) { return false; }
-        }, '素材表格和分页栏加载', 30000);
+          } catch (error) { lastIssue = error.message; return false; }
+        }, '\u7D20\u6750\u8868\u683C\u548C\u5206\u9875\u680F\u52A0\u8F7D', 30000).catch(function (error) {
+          if (error.message.startsWith('\u7B49\u5F85\u8D85\u65F6\uFF1A')) {
+            throw new Error('\u7D20\u6750\u8868\u683C\u548C\u5206\u9875\u680F30\u79D2\u540E\u4ECD\u672A\u5C31\u7EEA\uFF1A' + lastIssue + '\uFF1B\u672A\u52FE\u9009\u6216\u63D0\u4EA4\u7D20\u6750');
+          }
+          throw error;
+        });
         var footer = ready.footer;
         var input = ready.input;
-        if (input.value !== size + '条/页') {
-          await safeClick(input, '每页条数');
+        if (Number(input.value.match(/^\d+/)?.[0]) !== size) {
+          await safeClick(input, '\u6BCF\u9875\u6761\u6570');
           var option = await waitFor(function () {
             return Array.from(document.querySelectorAll('.main-vmok-plugin-select__options .main-vmok-plugin-option__content'))
-              .filter(visible).find(function (el) { return exactText(el) === size + '条/页'; });
-          }, size + '条/页选项');
-          await safeClick(option, size + '条/页选项');
+              .filter(visible).find(function (el) { return exactText(el) === size + '\u6761/\u9875'; });
+          }, size + '\u6761/\u9875\u9009\u9879');
+          await safeClick(option, size + '\u6761/\u9875\u9009\u9879');
         }
         await waitFor(function () {
           try {
             var drawer = context('creative').drawer;
-            var f = unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
-            var i = unique(f.querySelectorAll('.main-vmok-plugin-page-select input[readonly]'), '每页条数');
-            if (i.value !== size + '条/页') return false;
-            var countMatch = exactText(f).match(/共\s*(\d+)\s*条记录/);
+            var f = materialPagination(drawer);
+            var i = materialPageSizeInput(f);
+            if (Number(i.value.match(/^\d+/)?.[0]) !== size) return false;
+            var countMatch = exactText(f).match(/\u5171\s*(\d+)\s*\u6761\u8BB0\u5F55/);
             if (!countMatch) return false;
             var currentPage = pageNumber(drawer);
             var expected = Math.min(size, Number(countMatch[1]) - (currentPage - 1) * size);
-            var count = materialTable(drawer).body.querySelectorAll('tbody tr').length;
+            var count = Array.from(materialTable(drawer).body.querySelectorAll('tbody tr')).filter(visible).length;
             return expected > 0 && count === expected;
           } catch (_) { return false; }
-        }, '每页' + size + '条及对应素材行生效', 30000);
-        addLog('每页条数已设置为' + size);
+        }, '\u6BCF\u9875' + size + '\u6761\u53CA\u5BF9\u5E94\u7D20\u6750\u884C\u751F\u6548', 30000);
+        addLog('\u6BCF\u9875\u6761\u6570\u5DF2\u8BBE\u7F6E\u4E3A' + size);
       }
 
       function materialRowId(cell) {
@@ -4142,7 +4245,7 @@
           throw new Error('选中素材数量与脚本记录不一致');
         }
         if (chosen.length === rows.length && alreadySelected === 0) {
-          var headerCheck = unique(bundle.table.head.querySelectorAll('input[type="checkbox"]'), '素材表头全选');
+          var headerCheck = materialHeaderCheckbox(bundle.table);
           if (headerCheck.checked) throw new Error('表头此前已经勾选');
           await safeClick(headerCheck, '素材表头全选', false, function () {
             assertRowsStillEligible(chosen.map(function (item) { return item.id; }));
@@ -4612,7 +4715,7 @@
           throw new Error('提交后遗留勾选与上一组素材不一致，已停止后续追投');
         }
         if (checked.length === bundle.rows.length) {
-          var headerCheck = unique(bundle.table.head.querySelectorAll('input[type="checkbox"]'), '素材表头全选');
+          var headerCheck = materialHeaderCheckbox(bundle.table);
           if (!headerCheck.checked) throw new Error('提交后表头勾选状态不一致');
           await safeClick(headerCheck, '取消上一组表头全选');
         } else {
@@ -4629,7 +4732,7 @@
       }
 
       function pageNumber(drawer) {
-        var footer = unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
+        var footer = materialPagination(drawer);
         var active = unique(footer.querySelectorAll('.main-vmok-plugin-page-turner__item--active'), '当前页码');
         var number = Number(exactText(active));
         if (!Number.isInteger(number) || number < 1) throw new Error('无法读取当前页码');
@@ -4638,7 +4741,7 @@
 
       async function nextPage() {
         var drawer = context('creative').drawer;
-        var footer = unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
+        var footer = materialPagination(drawer);
         var oldPage = pageNumber(drawer);
         var oldRows = rowsNow().rows;
         var oldIds = oldRows.map(function (item) { return item.id; }).join('|');
@@ -4679,7 +4782,7 @@
       }
 
       function hasNextPage(drawer) {
-        var footer = unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
+        var footer = materialPagination(drawer);
         var next = unique(Array.from(footer.querySelectorAll('li.main-vmok-plugin-page-turner__item'))
           .filter(function (el) { return !!el.querySelector('.main-vmok-plugin-page-turner__next-icon'); }), '下一页按钮');
         return !next.className.includes('disabled') && next.getAttribute('aria-disabled') !== 'true';
@@ -5742,7 +5845,7 @@
           await ensureSort(state.config.mode === 'roi' ? '综合营销ROI' : '创建时间');
           var page = pageNumber(context('creative').drawer);
           if (page > checkpoint.page) {
-            var footer = unique(context('creative').drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
+            var footer = materialPagination(context('creative').drawer);
             var first = unique(Array.from(footer.querySelectorAll('li.main-vmok-plugin-page-turner__item'))
               .filter(function (el) { return exactText(el) === '1'; }), '素材第1页');
             await safeClick(first, '返回素材第1页');
@@ -5853,7 +5956,7 @@
         let drawer = context('creative').drawer;
         const current = pageNumber(drawer);
         if (current > target) {
-          const footer = unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏');
+          const footer = materialPagination(drawer);
           const first = unique(Array.from(footer.querySelectorAll('li.main-vmok-plugin-page-turner__item'))
             .filter(el => exactText(el) === '1'), '素材第 1 页');
           await safeClick(first, '返回素材第 1 页');
@@ -5942,6 +6045,7 @@
           const video = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))
             .some(item => visible(item) && item.className.includes('--checked') && exactText(item) === '视频');
           if (sourceReady && video && !listIsLoading(drawer, visible)) {
+          try { materialTable(drawer); return 'rows'; } catch (_) { /* 等待完整表格，或确认当前表为空 */ }
             const tables = Array.from(drawer.querySelectorAll('.main-vmok-plugin-table__container')).filter(table => {
               if (!visible(table)) return false;
               const labels = Array.from(table.querySelectorAll('thead th')).map(exactText);
@@ -5949,7 +6053,7 @@
             });
             if (tables.length === 1) {
               const [container] = tables;
-              const rows = Array.from(container.querySelectorAll('tbody tr.main-vmok-plugin-tr')).filter(visible);
+              const rows = Array.from(container.querySelectorAll('tbody tr')).filter(visible);
               if (rows.length) return 'rows';
               if (tableIsExplicitlyEmpty(container, rows, visible, exactText)) {
                 emptySince ??= Date.now();
@@ -6060,7 +6164,8 @@
             dateRange: new URL(location.href).searchParams.get('dateRange')});
           setPhase('设置素材筛选和排序');
           await ensureSourceFilter();
-          if (orchestrationId && !point && !run.groups.length && await waitForChaseMaterials() === 'empty') {
+          if (run.orchestrationId && !run.groups.length && (!point || (!point.page && !point.selected?.length)) &&
+              await waitForChaseMaterials() === 'empty') {
             run.status = 'stopped_without_submit';
             run.stopReason = '当前筛选下没有可追投素材';
             saveJournal();
@@ -6416,10 +6521,17 @@
           return { phase: state.phase, run: autoRunSummary(state.currentRun) };
         },
         recheckRound: target => recheckPending(target),
-        inspect: function () {
+        inspect: async function () {
           readFormSnapshot();
           validateConfig();
-          return { ...state.config };
+          await ensureSourceFilter();
+          const materialStatus = await waitForChaseMaterials();
+          if (materialStatus === 'rows') {
+            const { drawer } = context('creative');
+            materialTable(drawer);
+            materialPageSizeInput(materialPagination(drawer));
+          }
+          return { ...state.config, materialStatus };
         },
         close: function () { state.open = false; render(); return true; }
       });
@@ -6657,9 +6769,10 @@
       await helperCall('chase', 'lock', target, 60000);
       if (helperStatus('chase')?.checkpoint) throw new Error('该计划的追投助手存在另一轮记录，请先核对');
       if (isDry()) {
-        const { result } = await helperCall('chase', 'inspect', {}, 10000);
+        const { result } = await helperCall('chase', 'inspect', {}, 60000);
         await closeHelper('chase');
-        return { note: '演练：已验证追投设置（' + result.mode + '，每组 ' +
+        if (result.materialStatus === 'empty') return { skipped: true, note: '演练：当前没有可追投素材' };
+        return { note: '演练：已识别素材表和分页，已验证追投设置（' + result.mode + '，每组 ' +
           (result.mode === 'roi' ? result.roiGroupSize : result.dateGroupSize) + ' 条）' };
       }
       sendCommand('chase', 'start', target, { sub: 'started', startedAt: Date.now(), resumes: 0 });
@@ -7025,6 +7138,10 @@
       if (step.accountId && urlAccount() !== step.accountId) { alert('请在本步对应的千川账户继续'); return; }
       if (step.sub && run.tab !== TAB) { alert('请在原标签页核对该助手的提交记录'); return; }
       if (step.kind === 'speed' && run.error?.reason?.includes('启动失败：该计划今天已有其他标签页的运行或待核对轮次')) step.sub = '';
+      if (step.kind === 'chase' && /素材表格和分页栏|确认当前计划的素材列表/.test(run.error?.reason || '')) {
+        step.resumes = 0;
+        step.startedAt = Date.now();
+      }
       step.status = 'pending'; step.note = '';
       run.status = 'running'; run.error = null; run.tab = TAB; run.phase = '从断点继续：' + step.title;
       runLog(run, '用户点击「从断点继续」');

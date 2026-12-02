@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.10
+// @version      0.2.11
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.10';
+  const VERSION = '0.2.11';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -185,7 +185,70 @@
       .filter(el => visible(el) && texts.includes(text(el)));
     return matches.length === 1 ? matches[0] : null;
   }
+  function windowsPopupKind(el) {
+    const words = text(el);
+    if (/全店托管重磅升级|单号单账户升级多号多账户投放/.test(words)) return '全店托管升级';
+    if (/千川体验小调研/.test(words)) return '千川体验小调研';
+    return '';
+  }
+
+  function windowsPopupClose(root) {
+    const closeLabel = /^(?:关闭(?:弹窗|窗口|调研|问卷)?|close|dismiss|[×✕✖✗x])$/iu;
+    const closeClass = /(?:^|[\s_-])close(?:[\s_-]|$)|close(?:button|btn|icon)(?:[\s_-]|$)/i;
+    const candidates = new Set();
+    for (const node of root.querySelectorAll('button,[role="button"],[aria-label],[title],[class*="close" i],iconpark-icon[name="oc-icon-close"]')) {
+      if (!visible(node)) continue;
+      const label = [text(node), node.getAttribute('aria-label'), node.getAttribute('title')].find(value => closeLabel.test(value || ''));
+      if (!label && !closeClass.test(node.getAttribute('class') || '') && node.getAttribute('name') !== 'oc-icon-close') continue;
+      const clickable = node.closest('button,[role="button"]');
+      const control = clickable && root.contains(clickable) ? clickable : node;
+      if (!visible(control) || typeof control.click !== 'function' || control.closest('button[type="submit"],[role="switch"]') ||
+          [text(control), control.getAttribute('aria-label'), control.getAttribute('title')]
+            .some(value => value?.trim() && !closeLabel.test(value.trim()))) continue;
+      candidates.add(control);
+    }
+    const unique = [...candidates].filter(control => ![...candidates].some(other => other !== control && other.contains(control)));
+    return unique.length === 1 ? unique[0] : null;
+  }
+
+  function windowsFloatingPopups() {
+    const roots = new Set();
+    const dialogSelector = 'dialog[open],[role="dialog"],[role="alertdialog"],.main-vmok-plugin-modal__wrap,.tools-vmok-plugin-modal__wrap';
+    const headings = document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],[class*="survey" i],[class*="questionnaire" i]');
+    for (const heading of headings) {
+      if (!visible(heading) || text(heading).length > 85 || !windowsPopupKind(heading)) continue;
+      const dialog = heading.closest(dialogSelector);
+      if (dialog && visible(dialog)) { roots.add(dialog); continue; }
+      for (let parent = heading.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (getComputedStyle(parent).position === 'fixed' && visible(parent)) { roots.add(parent); break; }
+      }
+    }
+    return [...roots];
+  }
+
+  function isProtectedPopup(el) {
+    return /验证码|滑块验证|安全验证|人机验证|扫码|登录失效|重新登录|请先登录|会话过期|账号异常|权限不足|访问受限|平台风控|确认删除|确定删除|新建调控任务|新建追投任务|确认提交|确认充值|确认支付|确认付款|支付密码/.test(text(el));
+  }
+
+  async function refreshForPopup(popups) {
+    const run = checkStop();
+    const step = run.steps[run.idx];
+    const sameStep = currentExecution?.id === run.id && currentExecution.idx === run.idx;
+    const canRefresh = popups.length && popups.every(el => !isProtectedPopup(el) &&
+      (KNOWN_POPUPS.some(known => known.match(el)) || !/确认|确定|提交|删除|充值|支付|付款/.test(text(el))));
+    if (!sameStep || !canRefresh || !step || step.sub || step.popupRefreshAt) return false;
+    step.popupRefreshAt = Date.now();
+    run.phase = '未能关闭千川弹窗，刷新一次并从当前步骤继续';
+    runLog(run, run.phase);
+    saveRun(run);
+    location.reload();
+    await sleep(12000);
+    throw new Error('千川页面刷新未完成，请在原标签页核对后从断点继续');
+  }
+
   const KNOWN_POPUPS = [
+    { name: '全店托管升级', match: el => windowsPopupKind(el) === '全店托管升级', close: windowsPopupClose },
+    { name: '千川体验小调研', match: el => windowsPopupKind(el) === '千川体验小调研', close: windowsPopupClose },
     { name: '星选素材已支持AIGC混剪',
       match: el => el.matches('.star-aigc-montage-modal') || /星选素材已支持\s*AIGC\s*混剪/.test(text(el)),
       close: el => byText(el, ['我知道了']) },
@@ -201,9 +264,8 @@
   ];
   function popupCandidates() {
     const drawer = document.querySelector('.ad-detail-wrapper');
-    const all = Array.from(document.querySelectorAll(
-      '.tools-vmok-plugin-modal__wrap, .main-vmok-plugin-modal__wrap, .shepherd-element, [role="alertdialog"], [role="dialog"][aria-modal="true"], .star-aigc-montage-modal, .overall-star-material-guide-modal-wrap, .overall-release-modal-v2-wrap'))
-      .filter(visible)
+    const all = [...new Set([...document.querySelectorAll(
+      '.tools-vmok-plugin-modal__wrap, .main-vmok-plugin-modal__wrap, .shepherd-element, [role="alertdialog"], [role="dialog"][aria-modal="true"], .star-aigc-montage-modal, .overall-star-material-guide-modal-wrap, .overall-release-modal-v2-wrap, dialog[open]'), ...windowsFloatingPopups()])].filter(visible)
       .filter(el => !(drawer && el.contains(drawer)) && !el.closest('.aurora-qc-drawer'));
     return all.filter(el => !all.some(other => other !== el && other.contains(el) && KNOWN_POPUPS.some(k => k.match(other))));
   }
@@ -211,30 +273,39 @@
     control.click();
   }
   // 后台巡检：只关闭登记过的推广弹窗；助手执行中也可以运行（这些弹窗与助手的确认框无关）
+  const attemptedPopupClose = new WeakSet();
   function dismissKnownPopups() {
     checkStop();
     let closed = 0;
     for (const el of popupCandidates()) {
-      if (/验证码|滑块验证|登录失效|权限不足|访问受限|平台风控|确认删除|确定删除/.test(text(el))) continue;
+      if (isProtectedPopup(el)) continue;
       const known = KNOWN_POPUPS.find(k => { try { return k.match(el); } catch (_) { return false; } });
       if (!known) continue;
       const control = known.close(el);
-      if (!visible(control)) continue;
+      if (!visible(control) || attemptedPopupClose.has(control)) continue;
+      attemptedPopupClose.add(control);
       clickPopupControl(control);
       closed++;
       log('关闭弹窗：' + known.name);
     }
     return closed;
   }
-  // 仅处理已识别的推广弹窗。保留未知弹窗供用户检查。
   async function clearPopups() {
     for (let round = 0; round < 8; round++) {
       await sleep(round ? 900 : 300);
       if (dismissKnownPopups()) continue;
-      const popup = popupCandidates()[0];
-      if (popup) throw new Error('千川弹窗需要处理：「' + (text(popup).slice(0, 160) || String(popup.className)) + '」');
-      if (round >= 1) return;
+      if (round === 0) continue;
+      const popups = popupCandidates();
+      if (!popups.length) return;
+      await refreshForPopup(popups);
+      const run = checkStop();
+      const detail = text(popups[0]).slice(0, 160) || String(popups[0].className);
+      const prefix = run.steps[run.idx]?.popupRefreshAt ? '刷新后仍有千川弹窗需要处理' : '千川弹窗需要处理';
+      throw new Error(prefix + '：「' + detail + '」');
     }
+    const popups = popupCandidates();
+    if (!popups.length) return;
+    await refreshForPopup(popups);
     throw new Error('千川弹窗持续出现，已停止');
   }
 

@@ -123,7 +123,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.10$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.11$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -136,6 +136,86 @@ test('the Android installer has its own namespace and keeps the Windows build in
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
+});
+
+function windowsPopupFixture() {
+  const start = script.indexOf('  function byText(');
+  const end = script.indexOf('  // ----------------------------- 安全点击', start);
+  const popups = [], calls = [];
+  const run = { id: 'run', idx: 1, steps: [{ status: 'done' }, { kind: 'enter', status: 'running', sub: '' }] };
+  const createPopup = (words, controls = []) => {
+    const popup = {
+      words, controls: controls.map(([label, attributes]) => {
+        const el = { words: label, getAttribute: name => attributes?.[name] ?? null, contains: () => false,
+          closest: selector => selector.includes('submit') && attributes?.type === 'submit' ? el : null,
+          click: () => calls.push(label || attributes?.class) };
+        return el;
+      }),
+      querySelectorAll: () => popup.controls,
+      closest: () => null, matches: () => false, contains: el => popup.controls.includes(el),
+    };
+    popups.push(popup);
+    return popup;
+  };
+  const api = vm.runInNewContext(script.slice(start, end) + '\n({ dismissKnownPopups, clearPopups });', {
+    document: {
+      querySelector: () => null,
+      querySelectorAll: selector => selector.startsWith('h1,') ? [] : popups,
+    },
+    visible: el => !!el,
+    text: el => el?.words || '',
+    currentExecution: { id: run.id, idx: run.idx },
+    checkStop: () => run,
+    log() {}, runLog() {}, sleep: async () => {},
+    saveRun: saved => calls.push(['save', structuredClone(saved)]),
+    location: { reload: () => calls.push('reload') },
+  });
+  return { ...api, createPopup, popups, calls, run };
+}
+
+test('Windows closes both screenshot popups without touching the promotion or survey submit', () => {
+  const page = windowsPopupFixture();
+  page.createPopup('全店托管重磅升级 单号单账户升级多号多账户投放', [
+    ['立即开启全店托管', { class: 'closeBtn' }], ['', { class: 'closeBtn-x1' }],
+  ]);
+  page.createPopup('千川体验小调研', [['提交', { type: 'submit' }], ['×']]);
+  assert.equal(page.dismissKnownPopups(), 2);
+  assert.deepEqual(page.calls, ['closeBtn-x1', '×']);
+  assert.equal(page.dismissKnownPopups(), 0);
+});
+
+test('Windows saves the same step before one popup refresh and accepts a clear page on resume', async () => {
+  const page = windowsPopupFixture();
+  page.createPopup('全店托管重磅升级', [['立即开启全店托管']]);
+  await assert.rejects(page.clearPopups(), /页面刷新未完成/);
+  assert.equal(page.calls.length, 2);
+  const [save, reload] = page.calls;
+  assert.equal(save[0], 'save');
+  assert.equal(save[1].idx, 1);
+  assert.equal(save[1].steps[0].status, 'done');
+  assert.equal(save[1].steps[1].status, 'running');
+  assert.ok(save[1].steps[1].popupRefreshAt);
+  assert.equal(reload, 'reload');
+  await assert.rejects(page.clearPopups(), /刷新后仍有千川弹窗需要处理/);
+  assert.equal(page.calls.length, 2);
+  page.popups.length = 0;
+  await page.clearPopups();
+  assert.equal(page.run.idx, 1);
+});
+
+test('Windows pauses for verification or submission popups and preserves mid-submission checkpoints', async () => {
+  const page = windowsPopupFixture();
+  page.createPopup('千川体验小调研', [['×']]);
+  page.createPopup('安全验证 请完成滑块验证', [['关闭']]);
+  assert.equal(page.dismissKnownPopups(), 1);
+  await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
+  assert.deepEqual(page.calls, ['×']);
+  page.popups.length = 0;
+  page.createPopup('全店托管重磅升级', [['立即开启全店托管']]);
+  page.run.steps[1].sub = 'started';
+  await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
+  assert.deepEqual(page.calls, ['×']);
+  assert.equal(page.run.steps[1].sub, 'started');
 });
 
 test('on Ark, the installed script can start a dry run with the stable GM APIs only', () => {

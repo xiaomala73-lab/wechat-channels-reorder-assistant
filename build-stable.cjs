@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.10';
+const windowsVersion = '0.2.11';
 const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
@@ -838,6 +838,105 @@ function adaptAndroid(text) {
     "  accountTabs.sync();\n  watchAndroidForeground();\n  let lastSeen = '';");
 }
 
+function windowsPopupKind(el) {
+  const words = text(el);
+  if (/全店托管重磅升级|单号单账户升级多号多账户投放/.test(words)) return '全店托管升级';
+  if (/千川体验小调研/.test(words)) return '千川体验小调研';
+  return '';
+}
+
+function windowsPopupClose(root) {
+  const closeLabel = /^(?:关闭(?:弹窗|窗口|调研|问卷)?|close|dismiss|[×✕✖✗x])$/iu;
+  const closeClass = /(?:^|[\s_-])close(?:[\s_-]|$)|close(?:button|btn|icon)(?:[\s_-]|$)/i;
+  const candidates = new Set();
+  for (const node of root.querySelectorAll('button,[role="button"],[aria-label],[title],[class*="close" i],iconpark-icon[name="oc-icon-close"]')) {
+    if (!visible(node)) continue;
+    const label = [text(node), node.getAttribute('aria-label'), node.getAttribute('title')].find(value => closeLabel.test(value || ''));
+    if (!label && !closeClass.test(node.getAttribute('class') || '') && node.getAttribute('name') !== 'oc-icon-close') continue;
+    const clickable = node.closest('button,[role="button"]');
+    const control = clickable && root.contains(clickable) ? clickable : node;
+    if (!visible(control) || typeof control.click !== 'function' || control.closest('button[type="submit"],[role="switch"]') ||
+        [text(control), control.getAttribute('aria-label'), control.getAttribute('title')]
+          .some(value => value?.trim() && !closeLabel.test(value.trim()))) continue;
+    candidates.add(control);
+  }
+  const unique = [...candidates].filter(control => ![...candidates].some(other => other !== control && other.contains(control)));
+  return unique.length === 1 ? unique[0] : null;
+}
+
+function windowsFloatingPopups() {
+  const roots = new Set();
+  const dialogSelector = 'dialog[open],[role="dialog"],[role="alertdialog"],.main-vmok-plugin-modal__wrap,.tools-vmok-plugin-modal__wrap';
+  const headings = document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],[class*="survey" i],[class*="questionnaire" i]');
+  for (const heading of headings) {
+    if (!visible(heading) || text(heading).length > 85 || !windowsPopupKind(heading)) continue;
+    const dialog = heading.closest(dialogSelector);
+    if (dialog && visible(dialog)) { roots.add(dialog); continue; }
+    for (let parent = heading.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+      if (getComputedStyle(parent).position === 'fixed' && visible(parent)) { roots.add(parent); break; }
+    }
+  }
+  return [...roots];
+}
+
+function isProtectedPopup(el) {
+  return /验证码|滑块验证|安全验证|人机验证|扫码|登录失效|重新登录|请先登录|会话过期|账号异常|权限不足|访问受限|平台风控|确认删除|确定删除|新建调控任务|新建追投任务|确认提交|确认充值|确认支付|确认付款|支付密码/.test(text(el));
+}
+
+async function refreshForPopup(popups) {
+  const run = checkStop();
+  const step = run.steps[run.idx];
+  const sameStep = currentExecution?.id === run.id && currentExecution.idx === run.idx;
+  const canRefresh = popups.length && popups.every(el => !isProtectedPopup(el) &&
+    (KNOWN_POPUPS.some(known => known.match(el)) || !/确认|确定|提交|删除|充值|支付|付款/.test(text(el))));
+  if (!sameStep || !canRefresh || !step || step.sub || step.popupRefreshAt) return false;
+  step.popupRefreshAt = Date.now();
+  run.phase = '未能关闭千川弹窗，刷新一次并从当前步骤继续';
+  runLog(run, run.phase);
+  saveRun(run);
+  location.reload();
+  await sleep(12000);
+  throw new Error('千川页面刷新未完成，请在原标签页核对后从断点继续');
+}
+
+function adaptWindowsPopups(text) {
+  const helpers = [windowsPopupKind, windowsPopupClose, windowsFloatingPopups, isProtectedPopup, refreshForPopup]
+    .map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : '').join('\n')).join('\n\n');
+  text = replaceOnce(text, '  const KNOWN_POPUPS = [', helpers + '\n\n  const KNOWN_POPUPS = [\n' +
+    "    { name: '全店托管升级', match: el => windowsPopupKind(el) === '全店托管升级', close: windowsPopupClose },\n" +
+    "    { name: '千川体验小调研', match: el => windowsPopupKind(el) === '千川体验小调研', close: windowsPopupClose },");
+  text = replaceOnce(text, "    const all = Array.from(document.querySelectorAll(",
+    "    const all = [...new Set([...document.querySelectorAll(");
+  text = replaceOnce(text, ".overall-release-modal-v2-wrap'))\n      .filter(visible)",
+    ".overall-release-modal-v2-wrap, dialog[open]'), ...windowsFloatingPopups()])].filter(visible)");
+  text = replaceOnce(text, '  function dismissKnownPopups() {',
+    '  const attemptedPopupClose = new WeakSet();\n  function dismissKnownPopups() {');
+  text = replaceOnce(text, "      if (/验证码|滑块验证|登录失效|权限不足|访问受限|平台风控|确认删除|确定删除/.test(text(el))) continue;",
+    "      if (isProtectedPopup(el)) continue;");
+  text = replaceOnce(text, "      if (!visible(control)) continue;\n      clickPopupControl(control);",
+    "      if (!visible(control) || attemptedPopupClose.has(control)) continue;\n" +
+    "      attemptedPopupClose.add(control);\n      clickPopupControl(control);");
+  return replaceRange(text, '  // 仅处理已识别的推广弹窗。保留未知弹窗供用户检查。', '  // ----------------------------- 安全点击',
+    "  async function clearPopups() {\n" +
+    "    for (let round = 0; round < 8; round++) {\n" +
+    "      await sleep(round ? 900 : 300);\n" +
+    "      if (dismissKnownPopups()) continue;\n" +
+    "      if (round === 0) continue;\n" +
+    "      const popups = popupCandidates();\n" +
+    "      if (!popups.length) return;\n" +
+    "      await refreshForPopup(popups);\n" +
+    "      const run = checkStop();\n" +
+    "      const detail = text(popups[0]).slice(0, 160) || String(popups[0].className);\n" +
+    "      const prefix = run.steps[run.idx]?.popupRefreshAt ? '刷新后仍有千川弹窗需要处理' : '千川弹窗需要处理';\n" +
+    "      throw new Error(prefix + '：「' + detail + '」');\n" +
+    "    }\n" +
+    "    const popups = popupCandidates();\n" +
+    "    if (!popups.length) return;\n" +
+    "    await refreshForPopup(popups);\n" +
+    "    throw new Error('千川弹窗持续出现，已停止');\n" +
+    "  }\n\n");
+}
+
 function build(directory, { android = false } = {}) {
   const version = android ? androidVersion : windowsVersion;
   let text = source(directory, 'qianchuan-orchestrator-windows', '0.2.0');
@@ -1102,7 +1201,7 @@ function build(directory, { android = false } = {}) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
-  if (android) text = adaptAndroid(text);
+  text = android ? adaptAndroid(text) : adaptWindowsPopups(text);
   return text;
 }
 

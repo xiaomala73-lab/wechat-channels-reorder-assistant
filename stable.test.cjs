@@ -132,6 +132,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.11$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -215,7 +216,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.10/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.11/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -315,6 +316,92 @@ test('Android chase tolerates toolbar height changes and still detects rotation 
   window.visualViewport.scale = 1;
   window.screen.width = 800;
   assert.equal(changed(), true);
+});
+
+test('Android chase pairs combined or split material tables and finds the responsive pager', async () => {
+  const from = androidScript.indexOf('function tableLayoutVisible(');
+  const to = androidScript.indexOf('function materialRowId(', from);
+  const checkbox = { checked: false };
+  const labels = ['', '视频', '操作', '素材类型', '素材状态', '创建时间', '1小时净成交综合营销ROI'];
+  const nodes = (content = '', selectors = {}) => ({
+    nodeType: 1, isConnected: true, content,
+    getAttribute: () => null, querySelectorAll: selector => selectors[selector] || [],
+  });
+  const headers = labels.map((label, index) => nodes(label, index === 0 ? { 'input[type="checkbox"]': [checkbox] } : {}));
+  const headRows = [nodes('', { ':scope > th': headers })];
+  const items = ['111', '222'].map(id => nodes('素材ID：' + id, { ':scope > td': labels.map(() => nodes()) }));
+  const pageSize = { ...nodes(), value: '10条/页' };
+  const pager = nodes('共 2 条记录 1', { 'input[readonly]': [pageSize] });
+  const outerPager = nodes(pager.content, { 'input[readonly]': [pageSize] });
+  outerPager.contains = item => item === pager;
+  pager.contains = () => false;
+  let tables;
+  const drawer = {
+    contains: () => true,
+    querySelectorAll: selector => selector === 'table' ? tables :
+      selector.includes('pagination"]') ? [outerPager, pager] : [],
+  };
+  const container = { parentElement: drawer, querySelectorAll: () => tables };
+  const separateHead = { ...nodes('', { 'thead tr': headRows }), parentElement: container };
+  const separateBody = { ...nodes('', { 'tbody tr': items }), parentElement: container };
+  const combined = { ...nodes('', { 'thead tr': headRows, 'tbody tr': items }), parentElement: container };
+  const api = vm.runInNewContext(androidScript.slice(from, to) +
+    '\n({ materialTable, materialHeaderCheckbox, materialPagination, materialPageSizeInput, ensurePageSize });', {
+    getComputedStyle: () => ({}), visible: node => !!node, exactText: node => node?.content || '',
+    state: { config: { planKind: 'product', mode: 'roi' } },
+    materialRoiLabel: found => found.find(label => label === labels.at(-1)),
+    context: () => ({ drawer }), pageNumber: () => 1, addLog() {},
+    safeClick: () => assert.fail('The requested page size already matches'),
+    waitFor: async check => { const result = check(); assert.ok(result); return result; },
+    unique: (xs, label) => { assert.equal(xs.length, 1, label); return xs[0]; },
+  });
+  for (const [head, body] of [[separateHead, separateBody], [combined, combined]]) {
+    tables = head === body ? [head] : [head, body];
+    const table = api.materialTable(drawer);
+    assert.equal(table.head, head);
+    assert.equal(table.body, body);
+    assert.equal(table.headers[4], '审核状态');
+    assert.equal(api.materialHeaderCheckbox(table), checkbox);
+    assert.equal(api.materialPagination(drawer), pager);
+    assert.equal(api.materialPageSizeInput(pager), pageSize);
+    await api.ensurePageSize(10);
+  }
+});
+
+test('Android speed verification waits for synchronization and makes one read without reloading', async () => {
+  const first = androidScript.indexOf('async function verifyFirstSpeedPending(');
+  const end = androidScript.indexOf('async function verifyPending()', first);
+  const pending = { name: 'QCS_android_fixture', budgetCents: 20000 };
+  const run = { status: 'submitting', day: 'today', pending, hours: 2 };
+  const timers = [];
+  let reads = 0;
+  const check = vm.runInNewContext(androidScript.slice(first, end) + '\nverifyFirstSpeedPending;', {
+    assertLease() {}, phase() {}, localDay: () => 'today', yuan: cents => (cents / 100).toFixed(2),
+    setTimeout: (callback, ms) => { timers.push(ms); callback(); },
+    scanToday: async () => { reads++; return { items: [] }; },
+    pendingHit: () => null, location: { reload: () => assert.fail('Android verification must not reload') },
+  });
+  await assert.rejects(check(run), /QCS_android_fixture.*保留待核对/);
+  assert.deepEqual(timers, [12000]);
+  assert.equal(reads, 1);
+  assert.equal(run.pending, pending);
+});
+
+test('Android can retry a stale material-loading checkpoint from the original tab', () => {
+  const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=' + firstAccount, [], { android: true });
+  const run = page.newRun(6, page.TAB, false);
+  const step = run.steps[run.idx];
+  assert.equal(step.kind, 'chase');
+  run.status = 'error';
+  run.error = { reason: '追投结果需核对（needs_review）：等待超时：素材表格和分页栏加载' };
+  Object.assign(step, { status: 'error', sub: 'started', resumes: 3, startedAt: 1 });
+  page.saveRun(run);
+  page.nodes.get('qc-orchestrator-root').shadowRoot.getElementById('retry').onclick({ isTrusted: true });
+  const restored = page.loadRun();
+  assert.equal(restored.status, 'running');
+  assert.equal(restored.steps[run.idx].sub, 'started');
+  assert.equal(restored.steps[run.idx].resumes, 0);
+  assert.ok(restored.steps[run.idx].startedAt > 1);
 });
 
 test('the second account repeats live steps and includes just the two specified product plans in order', () => {

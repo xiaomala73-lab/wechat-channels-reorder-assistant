@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '0.2.10';
+const windowsVersion = '0.2.10';
+const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -699,6 +700,62 @@ function adaptChaseHelper(text) {
   return text;
 }
 
+function adaptAndroidChase(text, directory) {
+  const sourceText = source(directory, 'qianchuan-chase-android', '0.4.46');
+  const section = (from, to) => {
+    const start = sourceText.indexOf(from);
+    const end = sourceText.indexOf(to, start + from.length);
+    if (start < 0 || end < 0) throw new Error('Missing Android chase source section: ' + from);
+    return sourceText.slice(start, end);
+  };
+  const tableStart = '  function materialTable(drawer) {';
+  const tableEnd = '  function materialRowId(cell) {';
+  text = replaceRange(text, tableStart, tableEnd,
+    section('  function tableLayoutVisible(el) {', '  // Match whole column names:') + section(tableStart, tableEnd));
+  const headerToggle = "unique(bundle.table.head.querySelectorAll('input[type=\"checkbox\"]'), '素材表头全选')";
+  if (text.split(headerToggle).length !== 3) throw new Error('Unexpected chase material header checkbox references');
+  text = text.replaceAll(headerToggle, 'materialHeaderCheckbox(bundle.table)');
+  const materialPager = "unique(drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏')";
+  if (text.split(materialPager).length !== 5) throw new Error('Unexpected chase material pagination references');
+  text = text.replaceAll(materialPager, 'materialPagination(drawer)');
+  text = replaceOnce(text, "unique(context('creative').drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper'), '素材分页栏')",
+    "materialPagination(context('creative').drawer)");
+  text = replaceOnce(text, "    if (sourceReady && video && !listIsLoading(drawer, visible)) {",
+    "    if (sourceReady && video && !listIsLoading(drawer, visible)) {\n" +
+    "      try { materialTable(drawer); return 'rows'; } catch (_) { /* 等待完整表格，或确认当前表为空 */ }");
+  text = replaceOnce(text, "        const rows = Array.from(container.querySelectorAll('tbody tr.main-vmok-plugin-tr')).filter(visible);",
+    "        const rows = Array.from(container.querySelectorAll('tbody tr')).filter(visible);");
+  text = replaceOnce(text, "if (orchestrationId && !point && !run.groups.length && await waitForChaseMaterials() === 'empty')",
+    "if (run.orchestrationId && !run.groups.length && (!point || (!point.page && !point.selected?.length)) &&\n" +
+    "          await waitForChaseMaterials() === 'empty')");
+  text = replaceOnce(text, "var count = materialTable(drawer).body.querySelectorAll('tbody tr').length;",
+    "var count = Array.from(materialTable(drawer).body.querySelectorAll('tbody tr')).filter(visible).length;");
+  text = text.replaceAll("input.value !== size + '\\u6761/\\u9875'", "Number(input.value.match(/^\\d+/)?.[0]) !== size")
+    .replaceAll("i.value !== size + '\\u6761/\\u9875'", "Number(i.value.match(/^\\d+/)?.[0]) !== size");
+  return replaceOnce(text, "    inspect: function () {\n      readFormSnapshot();\n      validateConfig();\n      return { ...state.config };",
+    "    inspect: async function () {\n" +
+    "      readFormSnapshot();\n      validateConfig();\n      await ensureSourceFilter();\n" +
+    "      const materialStatus = await waitForChaseMaterials();\n" +
+    "      if (materialStatus === 'rows') {\n" +
+    "        const { drawer } = context('creative');\n" +
+    "        materialTable(drawer);\n" +
+    "        materialPageSizeInput(materialPagination(drawer));\n" +
+    "      }\n" +
+    "      return { ...state.config, materialStatus };");
+}
+
+function adaptAndroidSpeed(text) {
+  const begin = '    const canRefresh = run.status';
+  text = replaceRange(text, begin, "    let scan, loadingIssue = '';",
+    "    if (run.status === 'submitting' && !run.verificationRefresh) {\n" +
+    "      phase('等待千川同步首轮任务，稍后只读核对一次');\n" +
+    "      await new Promise(resolve => setTimeout(resolve, 12000));\n" +
+    "    }\n");
+  text = replaceRange(text, '    if (!hit && canRefresh) {', '    if (!hit) {', '');
+  return replaceOnce(text, "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');",
+    "stopRun('首轮任务 ' + hit.id + ' 已核对' + (hit.state ? '，平台显示：' + hit.state : ''), 'complete');");
+}
+
 function packageHelper(directory, [name, stem, currentVersion, nextFunction, root], android) {
   let text = source(directory, stem, currentVersion);
   if (!text.includes('// @version      ' + currentVersion)) throw new Error('Unexpected helper version: ' + stem);
@@ -716,11 +773,13 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
   if (name === 'governor') text = adaptGovernorHelper(text);
   if (name === 'chase') text = adaptChaseHelper(text);
   if (android) {
+    if (name === 'speed') text = adaptAndroidSpeed(text);
     const styles = name === 'chase' ? "'</style>'," : '</style>`';
     const override = name === 'chase' ? "'" + androidHelperCss + "',\n      '</style>'," :
       androidHelperCss + '\n    </style>`';
     text = replaceOnce(text, styles, override);
     if (name === 'chase') {
+      text = adaptAndroidChase(text, directory);
       text = replaceRange(text, '  function viewportChanged() {', '  function assertViewport() {',
         androidChaseViewportChanged.toString().replace('function androidChaseViewportChanged(', 'function viewportChanged(')
           .split('\n').map(line => '  ' + line).join('\n') + '\n\n');
@@ -764,11 +823,23 @@ function adaptAndroid(text) {
     "  function claimRunIfMine() {\n    if (location.origin !== QC || !TAB || document.hidden) return;");
   text = replaceOnce(text, " : '等待新打开的千川标签页接管…'",
     " : run.tabTransfer ? '等待关闭原工作页并切户。如页面停在这里，切回启动总控的标签页即可继续。' : '等待新打开的千川标签页接管…'");
+  text = replaceOnce(text, "const { result } = await helperCall('chase', 'inspect', {}, 10000);",
+    "const { result } = await helperCall('chase', 'inspect', {}, 60000);");
+  text = replaceOnce(text, "return { note: '演练：已验证追投设置（'",
+    "if (result.materialStatus === 'empty') return { skipped: true, note: '演练：当前没有可追投素材' };\n" +
+    "        return { note: '演练：已识别素材表和分页，已验证追投设置（'");
+  text = replaceOnce(text, "      step.status = 'pending'; step.note = '';",
+    "      if (step.kind === 'chase' && /素材表格和分页栏|确认当前计划的素材列表/.test(run.error?.reason || '')) {\n" +
+    "        step.resumes = 0;\n" +
+    "        step.startedAt = Date.now();\n" +
+    "      }\n" +
+    "      step.status = 'pending'; step.note = '';");
   return replaceOnce(text, "  accountTabs.sync();\n  let lastSeen = '';",
     "  accountTabs.sync();\n  watchAndroidForeground();\n  let lastSeen = '';");
 }
 
 function build(directory, { android = false } = {}) {
+  const version = android ? androidVersion : windowsVersion;
   let text = source(directory, 'qianchuan-orchestrator-windows', '0.2.0');
   text = replaceOnce(text, '// @version      0.2.0', '// @version      ' + version);
   text = replaceOnce(text, "const VERSION = '0.2.0';", "const VERSION = '" + version + "';");

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.14';
+const windowsVersion = '0.2.15';
 const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
@@ -712,12 +712,53 @@ function productChaseZeroVideoTasks(run) {
   return mismatches.map(group => `任务 ${group.taskId} 显示 0 条视频，原提交 ${group.count} 条`);
 }
 
+async function includeEndedChaseTasks() {
+  const drawer = context('uni_task_center').drawer;
+  const filters = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-filter-select-filter'))
+    .filter(el => visible(el) && /^(?:投放状态|调控状态)\s*[：:]/.test(exactText(el)));
+  if (!filters.length) return;
+  const filter = unique(filters, '追投任务状态筛选');
+  const input = filter.querySelector('input[readonly]');
+  const status = () => (input?.value || exactText(filter).split(/[：:]/)[1] || '').trim();
+  const all = /^(?:全部(?:状态)?|所有状态|不限)$/;
+  if (all.test(status()) || !status()) return;
+  const trigger = input || filter.querySelector('button,[role="combobox"]') || filter;
+  const allOptions = () => [...document.querySelectorAll(
+    'li.main-vmok-plugin-cascader-panel__selection-item,.main-vmok-plugin-select-dropdown__item,[role="option"]'
+  )].filter(el => visible(el) && all.test(exactText(el)));
+  if (allOptions().length) throw new Error('请先关闭其他筛选菜单，再核对追投任务');
+  await safeClick(trigger, '打开追投任务状态筛选', true);
+  const option = await waitFor(() => {
+    const options = allOptions();
+    return options.length ? unique(options, '全部追投任务状态') : null;
+  }, '追投任务全部状态选项', 5000);
+  await safeClick(option, '显示全部追投任务状态', true);
+  await waitFor(() => (all.test(status()) || !status()) && !listIsLoading(drawer, visible), '全部追投任务状态加载', 10000);
+}
+
+function chaseTaskMatches(group, row, planKind) {
+  if (!row.taskId || row.budget !== group.budget || (planKind !== 'live' && row.hours !== group.hours)) return false;
+  if (row.state.startsWith('调控中')) return row.count === group.count;
+  if (!/^(?:调控结束|追投结束|已结束|已完成)(?:\s|$)/.test(row.state) ||
+      /失败|拒绝|取消|终止|手动|人工|余额不足/.test(row.state)) return false;
+  return row.count === group.count || (group.uiSuccess === true && group.count > 0 && row.count === 0);
+}
+
 function adaptWindowsChaseHelper(text) {
-  const detector = productChaseZeroVideoTasks.toString().split('\n').map(line => '  ' + line).join('\n');
-  text = replaceOnce(text, '  function autoRunSummary(r) {', detector + '\n\n  function autoRunSummary(r) {');
+  const helperSource = fn => fn.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceOnce(text, '  function autoRunSummary(r) {', helperSource(productChaseZeroVideoTasks) + '\n\n  function autoRunSummary(r) {');
+  text = replaceOnce(text, '  async function verifyTasks(waitForRecent) {',
+    [includeEndedChaseTasks, chaseTaskMatches].map(helperSource).join('\n\n') +
+    '\n\n  async function verifyTasks(waitForRecent, taskIds) {');
+  text = replaceOnce(text, '    await openTaskCenter();\n    await waitFor(function () { return taskRows().length > 0; }',
+    '    await openTaskCenter();\n    if (state.currentRun.orchestrationId) await includeEndedChaseTasks();\n' +
+    '    await waitFor(function () { return taskRows().length > 0; }');
   text = replaceOnce(text, '      groups: (r.groups || []).length,',
     '      zeroVideoTasks: productChaseZeroVideoTasks(r),\n      groups: (r.groups || []).length,');
-  text = replaceOnce(text, 'async function verifyTasks(waitForRecent) {', 'async function verifyTasks(waitForRecent, taskIds) {');
+  text = replaceOnce(text, "        g.status = !!row.taskId && row.count === g.count && row.budget === g.budget &&\n" +
+    "          (state.config.planKind === 'live' || row.hours === g.hours) &&\n" +
+    "          row.state.startsWith('调控中') ?\n          'verified' : 'mismatch';",
+    "        g.status = chaseTaskMatches(g, row, state.config.planKind) ? 'verified' : 'mismatch';");
   text = replaceOnce(text, '      if (found.length !== 1) {',
     "      if (taskIds?.has(g.name) && (found.length !== 1 || found[0].taskId !== taskIds.get(g.name))) {\n" +
     "        g.status = 'original_task_not_matched';\n" +
@@ -726,7 +767,9 @@ function adaptWindowsChaseHelper(text) {
     '      }\n' +
     '      if (found.length !== 1) {');
   text = replaceOnce(text, '      var allGood = await verifyTasks(false);',
-    '      const taskIds = target?.verifyOriginalTaskIds ? new Map(run.groups.map(g => [g.name, g.taskId])) : undefined;\n' +
+    '      const taskIds = target ? new Map(run.groups.filter(g => target.verifyOriginalTaskIds ||\n' +
+    "        (g.taskId && ['mismatch', 'verified', 'original_task_not_matched'].includes(g.status)))\n" +
+    '        .map(g => [g.name, g.taskId])) : undefined;\n' +
     '      var allGood = await verifyTasks(false, taskIds);');
   return replaceOnce(text, "      if (target && !allGood) throw new Error('原追投任务的名称、素材数、预算或状态仍未全部匹配');",
     '      if (target && !allGood) {\n' +
@@ -827,9 +870,43 @@ function adaptWindowsSpeed(text) {
   text = replaceOnce(text, "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);",
     "    await clearSpeedTaskSearch(drawer);\n" +
     "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);");
+  text = replaceOnce(text, '    const hit = scan ? pendingHit(run, scan) : null;\n    if (!hit && canRefresh) {',
+    '    const hit = scan ? pendingHit(run, scan) : null;\n' +
+    '    delete run.activeDuringVerify;\n' +
+    '    if (!hit && scan && run.orchestrationId) {\n' +
+    '      const active = scan.items.filter(isActiveSpeedTask);\n' +
+    '      if (active.length) {\n' +
+    '        assertIdentity();\n' +
+    '        run.activeDuringVerify = active.map(item => item.id);\n' +
+    "        stopRun('同计划已有在投一键调速任务 ' + run.activeDuringVerify.join('、') +\n" +
+    "          '，跳过调速首轮，保留原提交待核对记录', 'needs_review');\n" +
+    '        return;\n' +
+    '      }\n' +
+    '    }\n' +
+    '    if (!hit && canRefresh) {');
+  text = replaceOnce(text, "const active = scan.items.find(item => /^调控中(?:\\s|$)/.test(item.state) &&\n" +
+    "        item.mode === '一键起量' && item.goal === '直播间购买');", 'const active = scan.items.find(isActiveSpeedTask);');
+  text = replaceOnce(text, '  async function findActiveSpeedTask() {',
+    '  function isActiveSpeedTask(item) {\n' +
+    "    return !!item.id && /^调控中(?:\\s|$)/.test(item.state) && item.mode === '一键起量' && item.goal === '直播间购买';\n" +
+    '  }\n\n  async function findActiveSpeedTask() {');
+  text = replaceOnce(text, '      retryablePreflight: canRetrySpeedPreflight(r),',
+    '      activeDuringVerify: r.activeDuringVerify, retryablePreflight: canRetrySpeedPreflight(r),');
   return replaceOnce(text, "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');",
     "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对' +\n" +
     "      (hit.state ? '，平台显示：' + hit.state : ''), 'complete');");
+}
+
+function adaptWindowsSpeedRecovery(text) {
+  text = replaceOnce(text, "        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {",
+    '        if (recovered.run?.activeDuringVerify?.length) return await speedResult(recovered, target);\n' +
+    "        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {");
+  return replaceOnce(text, '    const r = st?.run;\n    if (matchingTarget(r, target) && r.firstOnly',
+    '    const r = st?.run;\n' +
+    "    if (matchingTarget(r, target) && r.firstOnly && r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) {\n" +
+    "      await closeHelper('speed');\n      return { skipped: true, note: r.reason };\n" +
+    '    }\n' +
+    '    if (matchingTarget(r, target) && r.firstOnly');
 }
 
 async function runWindowsGovernorWrite(command, target, args, checkpoint) {
@@ -1345,7 +1422,8 @@ function build(directory, { android = false } = {}) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
-  text = android ? adaptAndroid(text) : adaptWindowsChaseRecovery(adaptWindowsGovernor(adaptWindowsPopups(text)));
+  if (android) return adaptAndroid(text);
+  text = adaptWindowsChaseRecovery(adaptWindowsSpeedRecovery(adaptWindowsGovernor(adaptWindowsPopups(text))));
   return text;
 }
 

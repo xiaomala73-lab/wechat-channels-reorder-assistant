@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.14
+// @version      0.2.15
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.14';
+  const VERSION = '0.2.15';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -1602,6 +1602,17 @@
         }
         assertLease();
         const hit = scan ? pendingHit(run, scan) : null;
+        delete run.activeDuringVerify;
+        if (!hit && scan && run.orchestrationId) {
+          const active = scan.items.filter(isActiveSpeedTask);
+          if (active.length) {
+            assertIdentity();
+            run.activeDuringVerify = active.map(item => item.id);
+            stopRun('同计划已有在投一键调速任务 ' + run.activeDuringVerify.join('、') +
+              '，跳过调速首轮，保留原提交待核对记录', 'needs_review');
+            return;
+          }
+        }
         if (!hit && canRefresh) {
           assertIdentity();
           run.verificationRefresh = { requestedAt: Date.now() };
@@ -1713,11 +1724,14 @@
           item?.accountId === run.accountId && item.planId === run.planId && runDay(item) === run.day &&
           (item.pending || item.confirmed?.length > 0));
       }
+      function isActiveSpeedTask(item) {
+        return !!item.id && /^调控中(?:\s|$)/.test(item.state) && item.mode === '一键起量' && item.goal === '直播间购买';
+      }
+
       async function findActiveSpeedTask() {
         for (const [day, label] of [[localDay(), '今天'], [localDay(new Date(Date.now() - 86400000)), '昨天']]) {
           const scan = await scanToday(day, label);
-          const active = scan.items.find(item => /^调控中(?:\s|$)/.test(item.state) &&
-            item.mode === '一键起量' && item.goal === '直播间购买');
+          const active = scan.items.find(isActiveSpeedTask);
           if (active) return active;
         }
         return null;
@@ -2276,7 +2290,7 @@
         return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
           planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
           confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '',
-          retryablePreflight: canRetrySpeedPreflight(r), orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
+          activeDuringVerify: r.activeDuringVerify, retryablePreflight: canRetrySpeedPreflight(r), orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
           reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
       }
       helperRegistry.register('speed', () => ({
@@ -5320,8 +5334,41 @@
         });
       }
 
+      async function includeEndedChaseTasks() {
+        const drawer = context('uni_task_center').drawer;
+        const filters = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-filter-select-filter'))
+          .filter(el => visible(el) && /^(?:投放状态|调控状态)\s*[：:]/.test(exactText(el)));
+        if (!filters.length) return;
+        const filter = unique(filters, '追投任务状态筛选');
+        const input = filter.querySelector('input[readonly]');
+        const status = () => (input?.value || exactText(filter).split(/[：:]/)[1] || '').trim();
+        const all = /^(?:全部(?:状态)?|所有状态|不限)$/;
+        if (all.test(status()) || !status()) return;
+        const trigger = input || filter.querySelector('button,[role="combobox"]') || filter;
+        const allOptions = () => [...document.querySelectorAll(
+          'li.main-vmok-plugin-cascader-panel__selection-item,.main-vmok-plugin-select-dropdown__item,[role="option"]'
+        )].filter(el => visible(el) && all.test(exactText(el)));
+        if (allOptions().length) throw new Error('请先关闭其他筛选菜单，再核对追投任务');
+        await safeClick(trigger, '打开追投任务状态筛选', true);
+        const option = await waitFor(() => {
+          const options = allOptions();
+          return options.length ? unique(options, '全部追投任务状态') : null;
+        }, '追投任务全部状态选项', 5000);
+        await safeClick(option, '显示全部追投任务状态', true);
+        await waitFor(() => (all.test(status()) || !status()) && !listIsLoading(drawer, visible), '全部追投任务状态加载', 10000);
+      }
+
+      function chaseTaskMatches(group, row, planKind) {
+        if (!row.taskId || row.budget !== group.budget || (planKind !== 'live' && row.hours !== group.hours)) return false;
+        if (row.state.startsWith('调控中')) return row.count === group.count;
+        if (!/^(?:调控结束|追投结束|已结束|已完成)(?:\s|$)/.test(row.state) ||
+            /失败|拒绝|取消|终止|手动|人工|余额不足/.test(row.state)) return false;
+        return row.count === group.count || (group.uiSuccess === true && group.count > 0 && row.count === 0);
+      }
+
       async function verifyTasks(waitForRecent, taskIds) {
         await openTaskCenter();
+        if (state.currentRun.orchestrationId) await includeEndedChaseTasks();
         await waitFor(function () { return taskRows().length > 0; }, '素材追投任务数据', 10000);
         var firstFooters = Array.from(context('uni_task_center').drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper')).filter(visible);
         if (firstFooters.length > 1) throw new Error('任务分页栏出现多个，无法安全核查');
@@ -5389,10 +5436,7 @@
           } else {
             var row = found[0];
             g.taskId = row.taskId;
-            g.status = !!row.taskId && row.count === g.count && row.budget === g.budget &&
-              (state.config.planKind === 'live' || row.hours === g.hours) &&
-              row.state.startsWith('调控中') ?
-              'verified' : 'mismatch';
+            g.status = chaseTaskMatches(g, row, state.config.planKind) ? 'verified' : 'mismatch';
             g.actual = { count: row.count, budget: row.budget, hours: row.hours, state: row.state };
           }
         });
@@ -5736,7 +5780,9 @@
           state.currentRun = run;
           setPhase('只重新核查调控任务，不提交素材');
           run.verifyIncomplete = false;
-          const taskIds = target?.verifyOriginalTaskIds ? new Map(run.groups.map(g => [g.name, g.taskId])) : undefined;
+          const taskIds = target ? new Map(run.groups.filter(g => target.verifyOriginalTaskIds ||
+            (g.taskId && ['mismatch', 'verified', 'original_task_not_matched'].includes(g.status)))
+            .map(g => [g.name, g.taskId])) : undefined;
           var allGood = await verifyTasks(false, taskIds);
           if (!run.verifyIncomplete) {
             run.groups.forEach(group => {
@@ -6671,6 +6717,7 @@
           const s = helperStatus('speed');
           return s && !s.busy && s.run?.status !== 'submitting' ? s : null;
         }, '调速助手核对首轮', 15 * 60000);
+        if (recovered.run?.activeDuringVerify?.length) return await speedResult(recovered, target);
         if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {
           const result = await helperCall('speed', 'recheckFirst', target, 5 * 60000);
           return await speedResult(result.status, target);
@@ -6831,6 +6878,10 @@
 
   async function speedResult(st, target) {
     const r = st?.run;
+    if (matchingTarget(r, target) && r.firstOnly && r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) {
+      await closeHelper('speed');
+      return { skipped: true, note: r.reason };
+    }
     if (matchingTarget(r, target) && r.firstOnly && r.status === 'complete' && r.confirmed > 0 && !r.pending && !r.nextAt) {
       await closeHelper('speed');
       return { skipped: !!r.existingTaskId, note: r.reason || '首轮已核对' };

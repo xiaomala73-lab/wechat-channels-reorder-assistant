@@ -123,7 +123,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.14$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.15$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -1003,7 +1003,7 @@ test('a standalone speed scheduler keeps its original tab when the total continu
 });
 
 test('formal first-round submission skips an active speed task from yesterday before creating anything', async () => {
-  const start = script.indexOf('async function findActiveSpeedTask()');
+  const start = script.indexOf('function isActiveSpeedTask(');
   const end = script.indexOf('async function refreshBeforeNextRound(', start);
   assert.ok(start >= 0 && end > start);
   const scans = [];
@@ -1172,6 +1172,40 @@ test('first-round verification refreshes the page once and preserves the exact p
   assert.equal(run.pending, pending);
 });
 
+test('Windows skips a speed step with a confirmed active task while preserving an unmatched original submission', async () => {
+  const predicateFrom = script.indexOf('function isActiveSpeedTask(');
+  const predicateTo = script.indexOf('async function findActiveSpeedTask(', predicateFrom);
+  const verifyFrom = script.indexOf('async function verifyFirstSpeedPending(');
+  const verifyTo = script.indexOf('async function verifyPending(', verifyFrom);
+  const resultFrom = script.indexOf('async function speedResult(');
+  const resultTo = script.indexOf('async function monitorChase(', resultFrom);
+  const target = { accountId: 'account', planId: 'plan', orchestrationId: 'run:1' };
+  const pending = { name: 'original', budgetCents: 20000 };
+  const run = { ...target, status: 'submitting', firstOnly: true, day: 'today', hours: 2, pending, confirmed: [] };
+  let closed = 0;
+  const row = { id: 'active', mode: '一键起量', goal: '直播间购买', state: '调控中' };
+  const api = vm.runInNewContext(script.slice(predicateFrom, predicateTo) +
+    script.slice(verifyFrom, verifyTo) + script.slice(resultFrom, resultTo) + '({ verifyFirstSpeedPending, speedResult });', {
+    localDay: () => 'today', VERIFY_RETRY_MS: 1, setTimeout: fn => fn(),
+    assertLease() {}, assertIdentity() {}, phase() {},
+    scanToday: async () => ({ items: [row] }), pendingHit: () => null, yuan: cents => cents / 100,
+    matchingTarget: (record, expected) => ['accountId', 'planId', 'orchestrationId'].every(key => record[key] === expected[key]),
+    stopRun: (reason, status) => Object.assign(run, { reason, status }), closeHelper: () => { closed++; },
+    location: { reload: () => assert.fail('active evidence should avoid refreshing') },
+  });
+  await api.verifyFirstSpeedPending(run);
+  const result = await api.speedResult({ run }, target);
+  assert.equal(result.skipped, true);
+  assert.match(result.note, /active.*保留原提交待核对/);
+  assert.equal(run.pending, pending);
+  assert.equal(run.confirmed.length, 0);
+  await assert.rejects(api.speedResult({ run }, { ...target, planId: 'different' }), /结果需核对/);
+  row.state = '调控结束';
+  await assert.rejects(api.verifyFirstSpeedPending(run), /未核对到原首轮任务/);
+  assert.equal(run.activeDuringVerify, undefined);
+  assert.equal(closed, 1);
+});
+
 test('manual continuation rechecks only the exact stored first-round task and keeps mismatches pending', async () => {
   const begin = script.indexOf('function pendingHit(run, scan)');
   const end = script.indexOf('function scheduleFromActiveTask(', begin);
@@ -1191,7 +1225,10 @@ test('manual continuation rechecks only the exact stored first-round task and ke
   };
   let showTask = false, budgetCents = 10000, reads = 0, reason = '';
   const NativeDate = Date;
-  const recheck = vm.runInNewContext(script.slice(begin, end) + script.slice(recheckStart, recheckEnd) + '\nrecheckFirstSpeedTask;', {
+  const predicateFrom = script.indexOf('function isActiveSpeedTask(');
+  const predicateTo = script.indexOf('async function findActiveSpeedTask(', predicateFrom);
+  const recheck = vm.runInNewContext(script.slice(predicateFrom, predicateTo) +
+    script.slice(begin, end) + script.slice(recheckStart, recheckEnd) + '\nrecheckFirstSpeedTask;', {
     Date: class extends NativeDate { static now() { return task.createdAt + 60000; } },
     state: { busy: false, run },
     localDay: () => task.day,
@@ -1341,23 +1378,44 @@ test('chase verification selects the platform task label for live and product pl
   }
 });
 
-test('the chase task list must match the original ID and video count after refresh', async () => {
-  const from = script.indexOf('async function verifyTasks(waitForRecent, taskIds)');
+test('chase recheck recognizes an ended original task with previously acknowledged submission', async () => {
+  const from = script.indexOf('async function includeEndedChaseTasks()');
   const to = script.indexOf('function validateConfig(', from);
   const group = { name: 'original', taskId: 'original-id', count: 3, budget: 200, hours: 2, status: 'mismatch' };
-  const state = { config: { planKind: 'product' }, currentRun: { groups: [group] } };
+  const state = { config: { planKind: 'product' }, currentRun: { orchestrationId: 'run:5', groups: [group] } };
   const row = { ...group, state: '调控中', taskId: 'different-id' };
+  const input = { value: '调控中' };
+  const filter = { label: '投放状态：', querySelector: () => input };
+  const all = { label: '全部' };
+  const clicks = [];
+  let expanded = false;
   const verify = vm.runInNewContext(script.slice(from, to) + 'verifyTasks;', {
-    state, openTaskCenter: async () => {}, waitFor: predicate => assert.ok(predicate()), taskRows: () => [row],
-    context: () => ({ drawer: { querySelectorAll: () => [] } }), visible: () => true, saveJournal() {}, addLog() {},
+    state, openTaskCenter: async () => {}, taskRows: () => [row],
+    waitFor: predicate => { const result = predicate(); assert.ok(result); return result; },
+    context: () => ({ drawer: { querySelectorAll: selector => selector.endsWith('oc-filter-select-filter') ? [filter] : [] } }),
+    document: { querySelectorAll: () => expanded ? [all] : [] },
+    visible: () => true, exactText: el => el.label, unique: list => list[0], listIsLoading: () => false,
+    safeClick: async el => {
+      clicks.push(el);
+      if (el === input) expanded = true;
+      else if (el === all) { input.value = '全部'; expanded = false; }
+      else assert.fail('unexpected click');
+    },
+    saveJournal() {}, addLog() {},
   });
   const original = new Map([[group.name, group.taskId]]);
   assert.equal(await verify(false, original), false);
+  assert.deepEqual(clicks, [input, all]);
   assert.equal(group.taskId, 'original-id');
   row.taskId = group.taskId;
   row.count = 0;
   assert.equal(await verify(false, original), false);
-  row.count = 3;
+  row.state = '调控结束';
+  assert.equal(await verify(false, original), false);
+  group.uiSuccess = true;
+  row.state = '调控结束 手动结束';
+  assert.equal(await verify(false, original), false);
+  row.state = '调控结束';
   assert.equal(await verify(false, original), true);
   assert.equal(group.status, 'verified');
 });

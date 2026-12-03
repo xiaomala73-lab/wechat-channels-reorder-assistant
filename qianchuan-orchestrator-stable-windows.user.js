@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.13
+// @version      0.2.14
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.13';
+  const VERSION = '0.2.14';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -5320,7 +5320,7 @@
         });
       }
 
-      async function verifyTasks(waitForRecent) {
+      async function verifyTasks(waitForRecent, taskIds) {
         await openTaskCenter();
         await waitFor(function () { return taskRows().length > 0; }, '素材追投任务数据', 10000);
         var firstFooters = Array.from(context('uni_task_center').drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper')).filter(visible);
@@ -5378,6 +5378,11 @@
         var incompleteScan = !canContinue;
         expected.forEach(function (g) {
           var found = hits[g.name] || [];
+          if (taskIds?.has(g.name) && (found.length !== 1 || found[0].taskId !== taskIds.get(g.name))) {
+            g.status = 'original_task_not_matched';
+            g.actual = null;
+            return;
+          }
           if (found.length !== 1) {
             g.status = found.length > 1 ? 'possible_duplicate' : 'not_found';
             g.taskId = found[0] ? found[0].taskId : '';
@@ -5731,7 +5736,8 @@
           state.currentRun = run;
           setPhase('只重新核查调控任务，不提交素材');
           run.verifyIncomplete = false;
-          var allGood = await verifyTasks(false);
+          const taskIds = target?.verifyOriginalTaskIds ? new Map(run.groups.map(g => [g.name, g.taskId])) : undefined;
+          var allGood = await verifyTasks(false, taskIds);
           if (!run.verifyIncomplete) {
             run.groups.forEach(group => {
               if (group.status === 'verified' && !group.uiSuccess) {
@@ -5745,7 +5751,11 @@
           saveJournal();
           state.report = makeReport(run);
           setPhase(allGood ? '核查完成；未新增追投任务' : '核查未通过；未新增追投任务');
-          if (target && !allGood) throw new Error('原追投任务的名称、素材数、预算或状态仍未全部匹配');
+          if (target && !allGood) {
+            const zero = productChaseZeroVideoTasks(run);
+            throw new Error(zero.length ? zero.join('，') + '，仍待平台同步，请从断点继续核查' :
+              '原追投任务的 ID、名称、素材数、预算、时长或状态仍未全部匹配');
+          }
           return autoRunSummary(run);
         } catch (error) {
           if (state.currentRun) state.report = makeReport(state.currentRun);
@@ -6468,10 +6478,23 @@
         }
       }
 
+      function productChaseZeroVideoTasks(run) {
+        if (run.planKind !== 'product' || run.status !== 'needs_review' || run.manuallyClosed ||
+            run.executionError || run.incomplete || run.verifyIncomplete || run.verifyDeferred) return [];
+        const groups = run.groups || [];
+        if (!groups.every(group => group.uiSuccess && group.taskId)) return [];
+        const mismatches = groups.filter(group => group.status !== 'verified');
+        if (!mismatches.every(group => group.status === 'mismatch' && Number.isInteger(group.count) && group.count > 0 &&
+            group.actual?.count === 0 && group.actual.budget === group.budget && group.actual.hours === group.hours &&
+            group.actual.state?.startsWith('调控中'))) return [];
+        return mismatches.map(group => `任务 ${group.taskId} 显示 0 条视频，原提交 ${group.count} 条`);
+      }
+
       function autoRunSummary(r) {
         return r ? { id: r.id, status: r.status, startedAt: r.startedAt, accountId: r.accountId, planId: r.planId,
           orchestrationId: r.orchestrationId || '', pending: (r.groups || []).some(g => g.status !== 'prepared' && (!g.uiSuccess || ['possible_duplicate', 'mismatch'].includes(g.status))),
           recheckable: r.status === 'needs_review' && !r.manuallyClosed && !r.executionError && !r.incomplete && !!r.groups?.length,
+          zeroVideoTasks: productChaseZeroVideoTasks(r),
           groups: (r.groups || []).length,
           verified: (r.groups || []).filter(function (g) { return g.status === 'verified'; }).length,
           stopReason: r.stopReason || '', manuallyClosed: !!r.manuallyClosed } : null;
@@ -6762,7 +6785,10 @@
         if (!restored?.busy && !restored?.refreshing && !restored?.refreshPending && !restored?.checkpoint &&
             matchingTarget(last, target) && last.recheckable) {
           log('从断点只读核查原追投轮次');
-          const { result } = await helperCall('chase', 'recheckRound', { ...target, runId: last.id }, 5 * 60000);
+          const originalId = step.chaseTaskRefreshRunId;
+          if (originalId && originalId !== last.id) throw new Error('无法定位原追投轮次，请核对断点记录');
+          const { result } = await helperCall('chase', 'recheckRound',
+            { ...target, runId: last.id, verifyOriginalTaskIds: !!originalId }, 5 * 60000);
           if (!matchingTarget(result, target) || result.status !== 'verified' || result.pending) {
             throw new Error('原追投轮次尚未全部核对');
           }
@@ -6830,6 +6856,21 @@
       }
       if (command?.state === 'error') throw new Error('追投助手返回：' + command.error);
       const last = st.lastRun;
+      if (step.chaseTaskRefreshRunId && last?.id !== step.chaseTaskRefreshRunId) {
+        throw new Error('无法定位原追投轮次，请核对断点记录');
+      }
+      if (step.sub === 'started' && !st.checkpoint && matchingTarget(last, target) && last.id &&
+          last.recheckable && last.zeroVideoTasks?.length && !step.chaseTaskRefreshRunId) {
+        step.chaseTaskRefreshRunId = last.id;
+        current.phase = last.zeroVideoTasks.join('，') + '，等待同步后刷新一次并核对原任务';
+        runLog(current, current.phase);
+        saveRun(current);
+        await sleep(8000);
+        checkStop();
+        location.reload();
+        await sleep(12000);
+        throw new Error('追投核对刷新未完成，请在原千川标签页从断点继续');
+      }
       if (!matchingTarget(last, target) || last.manuallyClosed || last.pending) {
         throw new Error('追投结果需核对：' + (last?.stopReason || st.phase || '没有匹配的运行记录'));
       }
@@ -6838,7 +6879,7 @@
         return { skipped: last.status === 'stopped_without_submit', note: last.status === 'verified' ? '已核查 ' + last.verified + '/' + last.groups + ' 组' :
           '本轮未提交' + (last.stopReason ? '（' + last.stopReason + '）' : '') };
       }
-      if (last.status === 'needs_review' && st.checkpoint?.runId === last.id &&
+      if (!step.chaseTaskRefreshRunId && last.status === 'needs_review' && st.checkpoint?.runId === last.id &&
           (step.resumes || 0) < CHASE_MAX_RESUMES) {
         const resumes = (step.resumes || 0) + 1;
         log('继续同一轮追投，第 ' + resumes + ' 次：' + (last.stopReason || st.phase));

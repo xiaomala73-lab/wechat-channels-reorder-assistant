@@ -1,6 +1,6 @@
 # 千川与视频号油猴脚本
 
-**千川总控 v0.2.14（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**千川总控 v0.2.15（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
 **千川总控 v0.2.11（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/main/qianchuan-orchestrator-stable-android.user.js)
 

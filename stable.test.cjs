@@ -123,7 +123,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.12$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.13$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -244,6 +244,72 @@ test('Windows speed clears a retained task-name filter with the drawer’s own c
   assert.deepEqual(calls, ['focus', 'clear', 'log', 'blur']);
   await clear(drawer);
   assert.equal(calls.length, 4);
+});
+
+test('Windows refreshes one unsubmitted budget editor timeout and keeps the same checkpoint', async () => {
+  const from = script.indexOf('async function runWindowsGovernorWrite(');
+  const to = script.indexOf('  const STEPS = {', from);
+  const target = { accountId: 'account', planId: 'plan', orchestrationId: 'run:户1-2.2' };
+  const step = { action: 'live-budget', sub: 'executing', ids: ['a', 'b'] };
+  const run = { idx: 1, steps: [{ status: 'done' }, step] };
+  const status = { busy: false, paused: true, checkpointRun: target.orchestrationId,
+    checkpointAction: 'live-budget', lock: target, pendingIds: [], remaining: 1 };
+  let error = '调控助手返回：预算编辑弹层等待超时';
+  let calls = 0;
+  const events = [];
+  const write = vm.runInNewContext(script.slice(from, to) + '\nrunWindowsGovernorWrite;', {
+    helperCall: async () => { calls++; throw new Error(error); },
+    helperStatus: () => status,
+    checkStop: () => run, GOV_MAX_RESUMES: 2, runLog() {},
+    saveRun: saved => events.push(structuredClone(saved)),
+    location: { reload: () => events.push('reload') }, sleep: async () => {},
+  });
+  status.pendingIds = ['a'];
+  await assert.rejects(write('execute', target, {}, {}), /弹层等待超时/);
+  assert.deepEqual(events, []);
+  status.pendingIds = [];
+  error = '调控助手返回：任务 b 新预算更新等待超时';
+  await assert.rejects(write('execute', target, {}, {}), /新预算更新等待超时/);
+  assert.deepEqual(events, []);
+  error = '调控助手返回：预算编辑弹层等待超时';
+  await assert.rejects(write('execute', target, {}, {}), /刷新未完成/);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].idx, 1);
+  assert.equal(events[0].steps[0].status, 'done');
+  assert.equal(events[0].steps[1].sub, 'executing');
+  assert.ok(events[0].steps[1].budgetEditorRefreshAt);
+  assert.equal(events[1], 'reload');
+  await assert.rejects(write('resume', target, {}, {}), /弹层等待超时/);
+  assert.equal(events.length, 2);
+  assert.equal(calls, 4);
+});
+
+test('Windows resumes the budget checkpoint without creating a fresh preview after reload', async () => {
+  const from = script.indexOf('  const STEPS = {');
+  const to = script.indexOf('  async function openChasePage(', from);
+  const target = { accountId: 'account', planId: 'plan', orchestrationId: 'run:户1-2.2' };
+  const step = { mode: 'live', action: 'live-budget', sub: 'executing', accountId: 'account', planId: 'plan',
+    budgetEditorRefreshAt: 1, ids: ['a', 'b'] };
+  const calls = [];
+  const gov = vm.runInNewContext(script.slice(from, to) + '\nSTEPS.gov;', {
+    operationContext: () => target, openLiveDetail: async () => {},
+    clearPopups: async () => {}, detailTab: async () => {}, detailRadio: async () => {},
+    helperCall: async (_name, cmd) => { calls.push(cmd); },
+    helperStatus: () => ({ paused: true, checkpointRun: target.orchestrationId,
+      checkpointAction: 'live-budget', pendingIds: [] }),
+    GOV_MAX_RESUMES: 2,
+    runWindowsGovernorWrite: async (cmd, received, args, checkpoint) => {
+      calls.push(cmd);
+      assert.equal(received, target);
+      assert.equal(args.orchestrationId, target.orchestrationId);
+      assert.equal(checkpoint.sub, 'executing');
+      assert.equal(checkpoint.resumes, 1);
+      return { result: { count: 1 } };
+    },
+    closeHelper: async () => { calls.push('close'); },
+  });
+  assert.match((await gov(step)).note, /剩余 1 条/);
+  assert.deepEqual(calls, ['lock', 'setAction', 'resume', 'close']);
 });
 
 test('on Ark, the installed script can start a dry run with the stable GM APIs only', () => {

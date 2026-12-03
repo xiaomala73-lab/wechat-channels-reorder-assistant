@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.12';
+const windowsVersion = '0.2.13';
 const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
@@ -796,6 +796,39 @@ function adaptWindowsSpeed(text) {
     "      (hit.state ? '，平台显示：' + hit.state : ''), 'complete');");
 }
 
+async function runWindowsGovernorWrite(command, target, args, checkpoint) {
+  try {
+    return await helperCall('governor', command, args, 15 * 60000, checkpoint);
+  } catch (error) {
+    if (error.message !== '调控助手返回：预算编辑弹层等待超时') throw error;
+    const run = checkStop();
+    const step = run.steps[run.idx];
+    if (step.action !== 'live-budget' || step.sub !== 'executing' || step.budgetEditorRefreshAt ||
+        (step.resumes || 0) >= GOV_MAX_RESUMES) throw error;
+    const status = helperStatus('governor');
+    if (status?.busy || !status?.paused || status.checkpointRun !== target.orchestrationId ||
+        status.checkpointAction !== step.action || status.lock?.accountId !== target.accountId ||
+        status.lock?.planId !== target.planId || !Array.isArray(status.pendingIds) ||
+        status.pendingIds.length || !(status.remaining > 0)) throw error;
+    step.budgetEditorRefreshAt = Date.now();
+    run.phase = '预算编辑弹层未打开，刷新一次后继续原调控轮次';
+    runLog(run, run.phase);
+    saveRun(run);
+    location.reload();
+    await sleep(12000);
+    throw new Error('预算弹层超时后的页面刷新未完成，请在原千川标签页从断点继续');
+  }
+}
+
+function adaptWindowsGovernor(text) {
+  const wrapped = runWindowsGovernorWrite.toString().split('\n').map(line => line ? '  ' + line : '').join('\n');
+  text = replaceOnce(text, '  const STEPS = {', wrapped + '\n\n  const STEPS = {');
+  text = replaceOnce(text, "await helperCall('governor', 'resume', { ...target, action: step.action },\n          15 * 60000,",
+    "await runWindowsGovernorWrite('resume', target, { ...target, action: step.action },");
+  return replaceOnce(text, "await helperCall('governor', 'execute', { expected: pv, orchestrationId: target.orchestrationId },\n        15 * 60000,",
+    "await runWindowsGovernorWrite('execute', target, { expected: pv, orchestrationId: target.orchestrationId },");
+}
+
 function packageHelper(directory, [name, stem, currentVersion, nextFunction, root], android) {
   let text = source(directory, stem, currentVersion);
   if (!text.includes('// @version      ' + currentVersion)) throw new Error('Unexpected helper version: ' + stem);
@@ -812,6 +845,10 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
   if (name === 'speed') text = adaptSpeedHelper(text);
   if (name === 'speed' && !android) text = adaptWindowsSpeed(text);
   if (name === 'governor') text = adaptGovernorHelper(text);
+  if (name === 'governor' && !android) {
+    const marker = '      // Read the current task table; never switch pages or reuse a stale row for a write.';
+    text = replaceOnce(text, marker, "      if (p.params.action === 'live-budget') await openTaskView();\n" + marker);
+  }
   if (name === 'chase') text = adaptChaseHelper(text);
   if (android) {
     if (name === 'speed') text = adaptAndroidSpeed(text);
@@ -1242,7 +1279,7 @@ function build(directory, { android = false } = {}) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
-  text = android ? adaptAndroid(text) : adaptWindowsPopups(text);
+  text = android ? adaptAndroid(text) : adaptWindowsGovernor(adaptWindowsPopups(text));
   return text;
 }
 

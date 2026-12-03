@@ -4,7 +4,7 @@
 
 ## 安装与订阅
 
-**Windows 正式版安装入口** · [千川总控 v0.2.12（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.13（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
 **Android 安装入口** · [千川总控 v0.2.11（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
@@ -15,6 +15,8 @@
 Windows v0.2.11 支持关闭「全店托管升级」和「千川体验小调研」。导航阶段遇到无法关闭的普通弹窗时，保存当前步骤后自动刷新一次。刷新后弹窗仍挡住或需要验证、确认时，保留断点。
 
 Windows v0.2.12 在核对一键调速时清除列表记住的旧任务名搜索，再按原任务名、预算和时长确认。报告显示任务 ID 和平台状态。
+
+Windows v0.2.13 在直播追加预算时，如果编辑弹层超时且本轮没有待核对提交，会刷新一次，再继续原轮次的剩余任务。
 
 此版兼容桌面 Tampermonkey 5.5.1。三个独立助手可以保持启用，并且可在总控完成或暂停后单独执行。总控遇到当前标签页已有独立调速运行时，会在新标签页继续。安装后刷新方舟和千川，首次运行保留「演练模式」。
 

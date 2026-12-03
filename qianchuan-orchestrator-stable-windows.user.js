@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.12
+// @version      0.2.13
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.12';
+  const VERSION = '0.2.13';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -2867,6 +2867,7 @@
               (el.matches('.main-vmok-plugin-modal,[role="dialog"]') || (text(el).includes('调控日预算') && el.querySelector('input'))))) {
             throw new Error('请先核实并关闭千川弹窗');
           }
+          if (p.params.action === 'live-budget') await openTaskView();
           // Read the current task table; never switch pages or reuse a stale row for a write.
           const table = taskTable();
           if (record.pending) {
@@ -6608,6 +6609,30 @@
       record.orchestrationId === target.orchestrationId;
   }
 
+  async function runWindowsGovernorWrite(command, target, args, checkpoint) {
+    try {
+      return await helperCall('governor', command, args, 15 * 60000, checkpoint);
+    } catch (error) {
+      if (error.message !== '调控助手返回：预算编辑弹层等待超时') throw error;
+      const run = checkStop();
+      const step = run.steps[run.idx];
+      if (step.action !== 'live-budget' || step.sub !== 'executing' || step.budgetEditorRefreshAt ||
+          (step.resumes || 0) >= GOV_MAX_RESUMES) throw error;
+      const status = helperStatus('governor');
+      if (status?.busy || !status?.paused || status.checkpointRun !== target.orchestrationId ||
+          status.checkpointAction !== step.action || status.lock?.accountId !== target.accountId ||
+          status.lock?.planId !== target.planId || !Array.isArray(status.pendingIds) ||
+          status.pendingIds.length || !(status.remaining > 0)) throw error;
+      step.budgetEditorRefreshAt = Date.now();
+      run.phase = '预算编辑弹层未打开，刷新一次后继续原调控轮次';
+      runLog(run, run.phase);
+      saveRun(run);
+      location.reload();
+      await sleep(12000);
+      throw new Error('预算弹层超时后的页面刷新未完成，请在原千川标签页从断点继续');
+    }
+  }
+
   const STEPS = {
     async enter(step) {
       await ensureAccount(step.accountId);
@@ -6698,8 +6723,7 @@
           throw new Error('上次调控执行结果需核对。涉及任务 ID：' + (step.ids || []).join('、'));
         }
         await helperCall('governor', 'setAction', { action: step.action }, 10000);
-        const { result } = await helperCall('governor', 'resume', { ...target, action: step.action },
-          15 * 60000, { sub: 'executing', resumes: (step.resumes || 0) + 1 });
+        const { result } = await runWindowsGovernorWrite('resume', target, { ...target, action: step.action }, { sub: 'executing', resumes: (step.resumes || 0) + 1 });
         await closeHelper('governor');
         return { note: '已继续本页并完成剩余 ' + result.count + ' 条' };
       }
@@ -6720,8 +6744,7 @@
         return { skipped: pv.count === 0, note: (isDry() ? '演练：' : '') +
           (pv.total === 0 ? '当前计划没有素材追投任务' : '符合条件 ' + pv.count + ' 条' + pageNote) };
       }
-      const { result } = await helperCall('governor', 'execute', { expected: pv, orchestrationId: target.orchestrationId },
-        15 * 60000, { sub: 'executing', ids: pv.ids });
+      const { result } = await runWindowsGovernorWrite('execute', target, { expected: pv, orchestrationId: target.orchestrationId }, { sub: 'executing', ids: pv.ids });
       await closeHelper('governor');
       return { note: '已执行 ' + result.count + ' 条：' + (result.ids || []).join(', ') + pageNote };
     },

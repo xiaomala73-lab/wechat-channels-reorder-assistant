@@ -123,7 +123,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.13$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.14$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -939,6 +939,48 @@ test('chase skips a finished empty round and preserves an uncertain submission',
   assert.equal(closed, 1);
 });
 
+test('Windows refreshes an exact product chase task showing zero videos only once', async () => {
+  const detectFrom = script.indexOf('function productChaseZeroVideoTasks(');
+  const detectTo = script.indexOf('function autoRunSummary(', detectFrom);
+  const detect = vm.runInNewContext(script.slice(detectFrom, detectTo) + 'productChaseZeroVideoTasks;');
+  const target = { planId: 'plan', accountId: 'account', orchestrationId: 'run:5' };
+  const group = { status: 'mismatch', uiSuccess: true, taskId: 'task-1', count: 3, budget: 200, hours: 2,
+    actual: { count: 0, budget: 200, hours: 2, state: '调控中' } };
+  const journal = { planKind: 'product', status: 'needs_review', groups: [group] };
+  assert.match(detect(journal)[0], /task-1.*0.*3/);
+  assert.equal(detect({ ...journal, verifyIncomplete: true }).length, 0);
+  assert.equal(detect({ ...journal, planKind: 'live' }).length, 0);
+  for (const bad of [{ taskId: '' }, { uiSuccess: false }, { status: 'possible_duplicate' },
+    { actual: { ...group.actual, count: 1 } }, { actual: { ...group.actual, budget: 100 } }]) {
+    assert.equal(detect({ ...journal, groups: [group, { ...group, ...bad }] }).length, 0);
+  }
+
+  const start = script.indexOf('async function monitorChase(');
+  const end = script.indexOf('// ----------------------------- 主循环', start);
+  const step = { sub: 'started', startedAt: Date.now(), cmdId: 'command', cmdSentAt: Date.now() };
+  const run = { idx: 0, steps: [step] };
+  const lastRun = { ...target, id: 'original', status: journal.status, pending: true,
+    recheckable: true, zeroVideoTasks: detect(journal) };
+  const status = { lastRun, lastCmd: { id: 'command', state: 'done' } };
+  let saved, reloads = 0;
+  const monitor = vm.runInNewContext(script.slice(start, end) + 'monitorChase;', {
+    CHASE_MAX_MINUTES: 1, checkStop: () => run, setPhase() {}, dismissKnownPopups() {}, sleep: async () => {},
+    runLog() {}, saveRun: value => { saved = structuredClone(value); }, helperStatus: () => status,
+    matchingTarget: (record, expected) => record.orchestrationId === expected.orchestrationId,
+    sendCommand: () => assert.fail('must only check the original submission'),
+    location: { reload() { assert.equal(saved.steps[0].chaseTaskRefreshRunId, lastRun.id); reloads++; } },
+  });
+  status.checkpoint = { runId: lastRun.id };
+  await assert.rejects(monitor(target), /结果需核对/);
+  assert.equal(reloads, 0);
+  delete status.checkpoint;
+  await assert.rejects(monitor(target), /刷新未完成/);
+  await assert.rejects(monitor(target), /结果需核对/);
+  lastRun.id = 'different-round';
+  await assert.rejects(monitor(target), /无法定位原追投轮次/);
+  assert.equal(reloads, 1);
+});
+
 test('a standalone speed scheduler keeps its original tab when the total continues', async () => {
   const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939',
     [{ id: 'qc-live-speed-scheduler-root', busy: true }]);
@@ -1299,6 +1341,27 @@ test('chase verification selects the platform task label for live and product pl
   }
 });
 
+test('the chase task list must match the original ID and video count after refresh', async () => {
+  const from = script.indexOf('async function verifyTasks(waitForRecent, taskIds)');
+  const to = script.indexOf('function validateConfig(', from);
+  const group = { name: 'original', taskId: 'original-id', count: 3, budget: 200, hours: 2, status: 'mismatch' };
+  const state = { config: { planKind: 'product' }, currentRun: { groups: [group] } };
+  const row = { ...group, state: '调控中', taskId: 'different-id' };
+  const verify = vm.runInNewContext(script.slice(from, to) + 'verifyTasks;', {
+    state, openTaskCenter: async () => {}, waitFor: predicate => assert.ok(predicate()), taskRows: () => [row],
+    context: () => ({ drawer: { querySelectorAll: () => [] } }), visible: () => true, saveJournal() {}, addLog() {},
+  });
+  const original = new Map([[group.name, group.taskId]]);
+  assert.equal(await verify(false, original), false);
+  assert.equal(group.taskId, 'original-id');
+  row.taskId = group.taskId;
+  row.count = 0;
+  assert.equal(await verify(false, original), false);
+  row.count = 3;
+  assert.equal(await verify(false, original), true);
+  assert.equal(group.status, 'verified');
+});
+
 test('breakpoint recheck uses only the original chase run and leaves later attempts untouched', async () => {
   const from = script.indexOf('async function recheckPending(target = null)');
   const to = script.indexOf('function refreshUnreadyLivePage(', from);
@@ -1336,14 +1399,14 @@ test('breakpoint recheck uses only the original chase run and leaves later attem
   assert.equal(later.status, 'needs_review');
 });
 
-test('step three continues from the original chase review without issuing start or resume', async () => {
+test('the refresh checkpoint continues the original chase review without issuing start or resume', async () => {
   const from = script.indexOf('  const STEPS = {');
   const to = script.indexOf('  async function openChasePage(', from);
   const loopFrom = script.indexOf('  let looping = false;');
   const loopTo = script.indexOf('  function claimRunIfMine()', loopFrom);
   assert.ok(from >= 0 && to > from && loopFrom >= 0 && loopTo > loopFrom);
   const target = { accountId: 'a', planId: 'p', orchestrationId: 'r:3' };
-  const chase = { ...target, kind: 'chase', sub: 'started', title: 'chase', status: 'pending' };
+  const chase = { ...target, kind: 'chase', sub: 'started', title: 'chase', status: 'pending', chaseTaskRefreshRunId: 'original' };
   const next = { kind: 'gov', title: 'next', status: 'pending', accountId: 'a' };
   const run = { id: 'r', tab: 'tab', idx: 0, status: 'running', steps: [chase, next] };
   const commands = [];
@@ -1359,6 +1422,7 @@ test('step three continues from the original chase review without issuing start 
       commands.push(command);
       assert.equal(command, 'recheckRound');
       assert.equal(args.runId, 'original');
+      assert.equal(args.verifyOriginalTaskIds, true);
       return { result: { ...target, status: 'verified', verified: 4, groups: 4 } };
     },
     closeHelper: async () => {},

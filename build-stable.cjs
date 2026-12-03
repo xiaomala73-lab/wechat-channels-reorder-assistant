@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.13';
+const windowsVersion = '0.2.14';
 const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
@@ -700,6 +700,42 @@ function adaptChaseHelper(text) {
   return text;
 }
 
+function productChaseZeroVideoTasks(run) {
+  if (run.planKind !== 'product' || run.status !== 'needs_review' || run.manuallyClosed ||
+      run.executionError || run.incomplete || run.verifyIncomplete || run.verifyDeferred) return [];
+  const groups = run.groups || [];
+  if (!groups.every(group => group.uiSuccess && group.taskId)) return [];
+  const mismatches = groups.filter(group => group.status !== 'verified');
+  if (!mismatches.every(group => group.status === 'mismatch' && Number.isInteger(group.count) && group.count > 0 &&
+      group.actual?.count === 0 && group.actual.budget === group.budget && group.actual.hours === group.hours &&
+      group.actual.state?.startsWith('调控中'))) return [];
+  return mismatches.map(group => `任务 ${group.taskId} 显示 0 条视频，原提交 ${group.count} 条`);
+}
+
+function adaptWindowsChaseHelper(text) {
+  const detector = productChaseZeroVideoTasks.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceOnce(text, '  function autoRunSummary(r) {', detector + '\n\n  function autoRunSummary(r) {');
+  text = replaceOnce(text, '      groups: (r.groups || []).length,',
+    '      zeroVideoTasks: productChaseZeroVideoTasks(r),\n      groups: (r.groups || []).length,');
+  text = replaceOnce(text, 'async function verifyTasks(waitForRecent) {', 'async function verifyTasks(waitForRecent, taskIds) {');
+  text = replaceOnce(text, '      if (found.length !== 1) {',
+    "      if (taskIds?.has(g.name) && (found.length !== 1 || found[0].taskId !== taskIds.get(g.name))) {\n" +
+    "        g.status = 'original_task_not_matched';\n" +
+    '        g.actual = null;\n' +
+    '        return;\n' +
+    '      }\n' +
+    '      if (found.length !== 1) {');
+  text = replaceOnce(text, '      var allGood = await verifyTasks(false);',
+    '      const taskIds = target?.verifyOriginalTaskIds ? new Map(run.groups.map(g => [g.name, g.taskId])) : undefined;\n' +
+    '      var allGood = await verifyTasks(false, taskIds);');
+  return replaceOnce(text, "      if (target && !allGood) throw new Error('原追投任务的名称、素材数、预算或状态仍未全部匹配');",
+    '      if (target && !allGood) {\n' +
+    '        const zero = productChaseZeroVideoTasks(run);\n' +
+    "        throw new Error(zero.length ? zero.join('，') + '，仍待平台同步，请从断点继续核查' :\n" +
+    "          '原追投任务的 ID、名称、素材数、预算、时长或状态仍未全部匹配');\n" +
+    '      }');
+}
+
 function adaptAndroidChase(text, directory) {
   const sourceText = source(directory, 'qianchuan-chase-android', '0.4.46');
   const section = (from, to) => {
@@ -829,6 +865,35 @@ function adaptWindowsGovernor(text) {
     "await runWindowsGovernorWrite('execute', target, { expected: pv, orchestrationId: target.orchestrationId },");
 }
 
+function adaptWindowsChaseRecovery(text) {
+  text = replaceOnce(text, "      const last = st.lastRun;\n      if (!matchingTarget(last, target)",
+    '      const last = st.lastRun;\n' +
+    '      if (step.chaseTaskRefreshRunId && last?.id !== step.chaseTaskRefreshRunId) {\n' +
+    "        throw new Error('无法定位原追投轮次，请核对断点记录');\n" +
+    '      }\n' +
+    "      if (step.sub === 'started' && !st.checkpoint && matchingTarget(last, target) && last.id &&\n" +
+    '          last.recheckable && last.zeroVideoTasks?.length && !step.chaseTaskRefreshRunId) {\n' +
+    '        step.chaseTaskRefreshRunId = last.id;\n' +
+    "        current.phase = last.zeroVideoTasks.join('，') + '，等待同步后刷新一次并核对原任务';\n" +
+    '        runLog(current, current.phase);\n' +
+    '        saveRun(current);\n' +
+    '        await sleep(8000);\n' +
+    '        checkStop();\n' +
+    '        location.reload();\n' +
+    '        await sleep(12000);\n' +
+    "        throw new Error('追投核对刷新未完成，请在原千川标签页从断点继续');\n" +
+    '      }\n' +
+    '      if (!matchingTarget(last, target)');
+  text = replaceOnce(text, "      if (last.status === 'needs_review' && st.checkpoint?.runId === last.id &&",
+    "      if (!step.chaseTaskRefreshRunId && last.status === 'needs_review' && st.checkpoint?.runId === last.id &&");
+  return replaceOnce(text,
+    "          const { result } = await helperCall('chase', 'recheckRound', { ...target, runId: last.id }, 5 * 60000);",
+    '          const originalId = step.chaseTaskRefreshRunId;\n' +
+    "          if (originalId && originalId !== last.id) throw new Error('无法定位原追投轮次，请核对断点记录');\n" +
+    "          const { result } = await helperCall('chase', 'recheckRound',\n" +
+    '            { ...target, runId: last.id, verifyOriginalTaskIds: !!originalId }, 5 * 60000);');
+}
+
 function packageHelper(directory, [name, stem, currentVersion, nextFunction, root], android) {
   let text = source(directory, stem, currentVersion);
   if (!text.includes('// @version      ' + currentVersion)) throw new Error('Unexpected helper version: ' + stem);
@@ -850,6 +915,7 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
     text = replaceOnce(text, marker, "      if (p.params.action === 'live-budget') await openTaskView();\n" + marker);
   }
   if (name === 'chase') text = adaptChaseHelper(text);
+  if (name === 'chase' && !android) text = adaptWindowsChaseHelper(text);
   if (android) {
     if (name === 'speed') text = adaptAndroidSpeed(text);
     const styles = name === 'chase' ? "'</style>'," : '</style>`';
@@ -1279,7 +1345,7 @@ function build(directory, { android = false } = {}) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
-  text = android ? adaptAndroid(text) : adaptWindowsGovernor(adaptWindowsPopups(text));
+  text = android ? adaptAndroid(text) : adaptWindowsChaseRecovery(adaptWindowsGovernor(adaptWindowsPopups(text)));
   return text;
 }
 

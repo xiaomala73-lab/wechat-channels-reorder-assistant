@@ -132,7 +132,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.12$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.13$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -390,7 +390,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.12/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.13/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -981,20 +981,65 @@ test('Windows refreshes an exact product chase task showing zero videos only onc
   assert.equal(reloads, 1);
 });
 
-test('Android keeps the original chase checkpoint when the tab is in the background', async () => {
-  const start = androidScript.indexOf('async function monitorChase(');
-  const end = androidScript.indexOf('// ----------------------------- 主循环', start);
-  const step = { sub: 'started', startedAt: Date.now(), cmdId: 'command' };
-  const run = { idx: 0, steps: [step] };
-  const monitor = vm.runInNewContext(androidScript.slice(start, end) + 'monitorChase;', {
-    CHASE_MAX_MINUTES: 1, checkStop: () => run, setPhase() {}, dismissKnownPopups() {},
-    helperStatus: () => ({ lastCmd: { id: 'command', state: 'done' },
-      lastRun: { id: 'original', recheckable: true, zeroVideoTasks: ['任务显示 0 条视频'] } }),
-    matchingTarget: () => true, sleep: async () => {}, runLog() {}, saveRun() {},
-    document: { hidden: true }, location: { reload: () => assert.fail('must not refresh a background Android tab') },
+test('Android finishes live and product chase batches using the submission receipts without opening the task table', async () => {
+  const receiptsFrom = androidScript.indexOf('function androidChaseHasSubmissionReceipts(');
+  const receiptsTo = androidScript.indexOf("helperRegistry.register('chase'", receiptsFrom);
+  const finishFrom = androidScript.indexOf('if (androidChaseHasSubmissionReceipts(run))');
+  const lastPhase = androidScript.indexOf("setPhase(run.verifyDeferred ?", finishFrom);
+  const finishTo = androidScript.indexOf('} catch (error) {', lastPhase);
+  const state = {};
+  const events = [];
+  const api = vm.runInNewContext(androidScript.slice(receiptsFrom, receiptsTo) +
+    'async function finish(run, cfg) {' + androidScript.slice(finishFrom, finishTo) +
+    '\n} ({ finish, autoRunSummary });', {
+    state, saveJournal: () => events.push('save'),
+    setChaseCheckpoint: (_cfg, checkpoint) => { assert.equal(checkpoint, null); events.push('clear'); },
+    makeReport: () => 'report', setPhase() {}, addLog() {},
+    verifyTasks: () => assert.fail('must not read the task table after a total-run submission'),
+    productChaseZeroVideoTasks: () => [],
   });
-  await assert.rejects(monitor({}), /标签页在后台/);
-  assert.equal(step.chaseTaskRefreshRunId, 'original');
+  const group = { uiSuccess: true, status: 'ui_success' };
+  for (const planKind of ['live', 'product']) {
+    const run = { planKind, status: 'running', groups: [group], orchestrationId: 'old:3' };
+    await api.finish(run, {});
+    assert.equal(run.status, 'submitted');
+    assert.equal(api.autoRunSummary(run).submissionFinished, true);
+  }
+  assert.deepEqual(events, ['save', 'clear', 'save', 'clear']);
+  const incomplete = { status: 'running', orchestrationId: 'old:3', groups: [group], incomplete: true };
+  await api.finish(incomplete, {});
+  assert.equal(api.autoRunSummary(incomplete).submissionFinished, false);
+  assert.equal(events.at(-1), 'save');
+  const unknown = { status: 'running', orchestrationId: 'old:3', groups: [{ uiSuccess: false, status: 'uncertain' }] };
+  await api.finish(unknown, {});
+  assert.equal(api.autoRunSummary(unknown).submissionFinished, false);
+});
+
+test('Android continues a saved chase stopped only by task header verification without reading or replaying the submission', async () => {
+  const receiptsFrom = androidScript.indexOf('function androidChaseHasSubmissionReceipts(');
+  const receiptsTo = androidScript.indexOf("helperRegistry.register('chase'", receiptsFrom);
+  const stepsFrom = androidScript.indexOf('  const STEPS = {');
+  const stepsTo = androidScript.indexOf('  async function openChasePage(', stepsFrom);
+  const start = androidScript.indexOf('async function finishAndroidChaseSubmission(');
+  const end = androidScript.indexOf('// ----------------------------- 主循环', start);
+  const target = { accountId: 'a', planId: 'p', orchestrationId: 'old:3' };
+  const old = { ...target, status: 'needs_review', stopReason: '尾组2条未提交；任务核查失败：无法定位素材追投任务表头',
+    groups: [{ uiSuccess: true, status: 'ui_success' }, { uiSuccess: true, status: 'ui_success' }] };
+  let summary, closed = 0;
+  const api = vm.runInNewContext(androidScript.slice(receiptsFrom, receiptsTo) +
+    androidScript.slice(stepsFrom, stepsTo) + androidScript.slice(start, end) +
+    '({ step: STEPS.chase, autoRunSummary });', {
+    operationContext: () => target, waitHelper: async () => ({ lastRun: summary }),
+    productChaseZeroVideoTasks: () => [],
+    matchingTarget: (record, expected) => ['accountId', 'planId', 'orchestrationId'].every(key => record?.[key] === expected[key]),
+    closeHelper: () => { closed++; },
+    helperCall: () => assert.fail('must not recheck or resubmit'),
+  });
+  summary = api.autoRunSummary(old);
+  assert.match((await api.step({ sub: 'started' })).note, /已提交 2 组/);
+  assert.equal(closed, 1);
+  assert.equal(api.autoRunSummary({ ...old, executionError: true }).submissionFinished, false);
+  assert.equal(api.autoRunSummary({ ...old, groups: [{ uiSuccess: true, status: 'mismatch' }] }).submissionFinished, false);
 });
 
 test('a standalone speed scheduler keeps its original tab when the total continues', async () => {

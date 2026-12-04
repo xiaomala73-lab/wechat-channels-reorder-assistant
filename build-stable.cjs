@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const windowsVersion = '0.2.17';
-const androidVersion = '0.2.12';
+const androidVersion = '0.2.13';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -808,6 +808,66 @@ function adaptChaseVerification(text) {
     '      }');
 }
 
+function androidChaseHasSubmissionReceipts(run) {
+  return !!run.orchestrationId && !run.executionError && !run.incomplete && !run.manuallyClosed &&
+    !!run.groups?.length && run.groups.every(group => group.uiSuccess === true &&
+      ['ui_success', 'verified'].includes(group.status));
+}
+
+function adaptAndroidChaseSubmission(text) {
+  const receipts = androidChaseHasSubmissionReceipts.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceOnce(text, '  function autoRunSummary(r) {', receipts + '\n\n  function autoRunSummary(r) {');
+  text = replaceOnce(text, '      groups: (r.groups || []).length,',
+    "      submissionFinished: androidChaseHasSubmissionReceipts(r) && (r.status === 'submitted' ||\n" +
+    "        (r.status === 'needs_review' && (r.stopReason || '').includes('；任务核查失败：'))),\n" +
+    '      groups: (r.groups || []).length,');
+  text = replaceOnce(text, "      if (!run.executionError && !run.incomplete) setChaseCheckpoint(cfg, null);",
+    "      if (androidChaseHasSubmissionReceipts(run)) {\n" +
+    "        run.status = 'submitted';\n" +
+    '        saveJournal();\n' +
+    '        setChaseCheckpoint(cfg, null);\n' +
+    '        state.report = makeReport(run);\n' +
+    "        setPhase('已提交 ' + run.groups.length + ' 组，继续下一步');\n" +
+    '        return;\n' +
+    '      }\n' +
+    '      if (!run.executionError && !run.incomplete) setChaseCheckpoint(cfg, null);');
+  text = replaceOnce(text, "      } else if (run.groups.length) {\n        setPhase('统一核查调控→素材追投');",
+    "      } else if (run.orchestrationId && run.groups.length) {\n" +
+    "        run.status = 'needs_review';\n" +
+    "        run.stopReason += '；有提交未收到成功提示，保留原记录';\n" +
+    "      } else if (run.groups.length) {\n        setPhase('统一核查调控→素材追投');");
+  text = replaceOnce(text, "      '任务核查状态：' + (run.verifyDeferred ?",
+    "      '任务核查状态：' + (run.status === 'submitted' ? '已提交，跳过任务列表核查' : run.verifyDeferred ?");
+  text = replaceOnce(text, "        (run.verifyIncomplete ? '任务列表未扫描完，重复情况未能排除' : '本轮已扫描任务中未发现；未检测到平台风控'))",
+    "        (run.status === 'submitted' ? '提交阶段未记录异常，已跳过任务列表核查' :\n" +
+    "          run.verifyIncomplete ? '任务列表未扫描完，重复情况未能排除' : '本轮已扫描任务中未发现；未检测到平台风控'))");
+  return replaceOnce(text, "    var abnormal = groups.filter(function (g) { return g.status !== 'verified'; });",
+    "    var abnormal = groups.filter(function (g) {\n" +
+    "      return g.status !== 'verified' && !(run.status === 'submitted' && g.status === 'ui_success');\n" +
+    '    });');
+}
+
+async function finishAndroidChaseSubmission(status, target) {
+  const last = status?.lastRun;
+  if (status?.busy || status?.refreshing || status?.refreshPending || status?.checkpoint ||
+      !matchingTarget(last, target) || !last.submissionFinished || last.pending || last.manuallyClosed) return null;
+  await closeHelper('chase');
+  return { note: '已提交 ' + last.groups + ' 组，继续下一步' };
+}
+
+function adaptAndroidChaseFlow(text) {
+  const finish = finishAndroidChaseSubmission.toString().split('\n').map(line => '  ' + line).join('\n');
+  text = replaceOnce(text, '  async function monitorChase(target) {',
+    finish + '\n\n  async function monitorChase(target) {');
+  text = replaceRange(text, '        const last = restored?.lastRun;\n', '        return await monitorChase(target);',
+    '        const submitted = await finishAndroidChaseSubmission(restored, target);\n' +
+    '        if (submitted) return submitted;\n');
+  return replaceOnce(text, '      const last = st.lastRun;\n      if (!matchingTarget(last, target)',
+    '      const submitted = await finishAndroidChaseSubmission(st, target);\n' +
+    '      if (submitted) return submitted;\n' +
+    '      const last = st.lastRun;\n      if (!matchingTarget(last, target)');
+}
+
 function adaptAndroidChase(text, directory) {
   const sourceText = source(directory, 'qianchuan-chase-android', '0.4.46');
   const section = (from, to) => {
@@ -1014,7 +1074,7 @@ function adaptWindowsGovernor(text) {
     "await runWindowsGovernorWrite('execute', target, { expected: pv, orchestrationId: target.orchestrationId },");
 }
 
-function adaptChaseRecovery(text, android) {
+function adaptWindowsChaseRecovery(text) {
   text = replaceOnce(text, "      const last = st.lastRun;\n      if (!matchingTarget(last, target)",
     '      const last = st.lastRun;\n' +
     '      if (step.chaseTaskRefreshRunId && last?.id !== step.chaseTaskRefreshRunId) {\n' +
@@ -1028,7 +1088,6 @@ function adaptChaseRecovery(text, android) {
     '        saveRun(current);\n' +
     '        await sleep(8000);\n' +
     '        checkStop();\n' +
-    (android ? "        if (document.hidden) throw new Error('千川标签页在后台，请切回原标签页从断点核对追投任务');\n" : '') +
     '        location.reload();\n' +
     '        await sleep(12000);\n' +
     "        throw new Error('追投核对刷新未完成，请在原千川标签页从断点继续');\n" +
@@ -1070,7 +1129,7 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
       androidHelperCss + '\n    </style>`';
     text = replaceOnce(text, styles, override);
     if (name === 'chase') {
-      text = adaptAndroidChase(text, directory);
+      text = adaptAndroidChaseSubmission(adaptAndroidChase(text, directory));
       text = replaceRange(text, '  function viewportChanged() {', '  function assertViewport() {',
         androidChaseViewportChanged.toString().replace('function androidChaseViewportChanged(', 'function viewportChanged(')
           .split('\n').map(line => '  ' + line).join('\n') + '\n\n');
@@ -1492,8 +1551,9 @@ function build(directory, { android = false } = {}) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
-  text = adaptChaseRecovery(adaptSpeedRecovery(text), android);
-  return android ? adaptAndroid(text) : adaptWindowsGovernor(adaptWindowsPopups(text));
+  text = adaptSpeedRecovery(text);
+  return android ? adaptAndroid(adaptAndroidChaseFlow(text)) :
+    adaptWindowsGovernor(adaptWindowsPopups(adaptWindowsChaseRecovery(text)));
 }
 
 if (require.main === module) {

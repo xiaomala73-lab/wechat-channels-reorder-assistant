@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.15
+// @version      0.2.16
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.15';
+  const VERSION = '0.2.16';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -1753,7 +1753,8 @@
         if (!run || run.status !== 'scheduled') throw new Error('轮次状态不允许提交');
         if (localDay() !== run.day) { stopRun('已跨到新的一天', 'complete'); return; }
         assertIdentity();
-        if (run.firstOnly) {
+        const orchestratedFirst = run.firstOnly && !!run.orchestrationId;
+        if (run.firstOnly && !orchestratedFirst) {
           let existing;
           try { existing = await findActiveSpeedTask(); }
           catch (error) { run.preflightFailed = true; throw error; }
@@ -1764,6 +1765,11 @@
           }
         }
         const firstKey = firstSubmitKey(run);
+        if (orchestratedFirst && (!directFirst || GM_getValue(firstKey, false))) {
+          run.skippedPriorSubmission = true;
+          stopRun('本助手今天已有该计划的提交记录，跳过调速首轮', 'complete');
+          return;
+        }
         if (directFirst && !GM_getValue(firstKey, false)) {
           if (run.budgetCents > run.capCents) throw new Error('首轮预算超过该计划当日上限');
           phase('今日首次启动，直接创建首轮一键调速');
@@ -1912,7 +1918,7 @@
           saveRun();
           const previousOwnerRun = other?.owner ? GM_getValue('qc-live-speed-scheduler-run-v2-' + other.owner, null) : null;
           const directFirst = !hasSubmittedToday(run, [saved, previousOwnerRun]);
-          log(directFirst ? '今日首次启动，按设定金额和时长创建首轮' : '今日已有本助手提交记录，先核对再启动');
+          log(directFirst ? '今日首次启动，按设定金额和时长创建首轮' : (firstOnly && orchestrationId ? '今日已有本助手提交记录，检查本地记录后跳过首轮' : '今日已有本助手提交记录，先核对再启动'));
           await cycle(true, directFirst);
         } catch (error) { phase('启动失败：' + error.message); }
       }
@@ -2290,7 +2296,8 @@
         return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
           planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
           confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '',
-          activeDuringVerify: r.activeDuringVerify, retryablePreflight: canRetrySpeedPreflight(r), orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
+          activeDuringVerify: r.activeDuringVerify, skippedPriorSubmission: !!r.skippedPriorSubmission,
+          retryablePreflight: canRetrySpeedPreflight(r), orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
           reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
       }
       helperRegistry.register('speed', () => ({
@@ -5334,28 +5341,25 @@
         });
       }
 
-      async function includeEndedChaseTasks() {
+      async function clearChaseStatusFilter() {
         const drawer = context('uni_task_center').drawer;
         const filters = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-filter-select-filter'))
           .filter(el => visible(el) && /^(?:投放状态|调控状态)\s*[：:]/.test(exactText(el)));
-        if (!filters.length) return;
+        if (!filters.length) return false;
         const filter = unique(filters, '追投任务状态筛选');
         const input = filter.querySelector('input[readonly]');
         const status = () => (input?.value || exactText(filter).split(/[：:]/)[1] || '').trim();
         const all = /^(?:全部(?:状态)?|所有状态|不限)$/;
-        if (all.test(status()) || !status()) return;
-        const trigger = input || filter.querySelector('button,[role="combobox"]') || filter;
-        const allOptions = () => [...document.querySelectorAll(
-          'li.main-vmok-plugin-cascader-panel__selection-item,.main-vmok-plugin-select-dropdown__item,[role="option"]'
-        )].filter(el => visible(el) && all.test(exactText(el)));
-        if (allOptions().length) throw new Error('请先关闭其他筛选菜单，再核对追投任务');
-        await safeClick(trigger, '打开追投任务状态筛选', true);
-        const option = await waitFor(() => {
-          const options = allOptions();
-          return options.length ? unique(options, '全部追投任务状态') : null;
-        }, '追投任务全部状态选项', 5000);
-        await safeClick(option, '显示全部追投任务状态', true);
-        await waitFor(() => (all.test(status()) || !status()) && !listIsLoading(drawer, visible), '全部追投任务状态加载', 10000);
+        if (all.test(status()) || !status()) return false;
+        const clear = [...filter.querySelectorAll('.main-vmok-plugin-input__clear,.main-vmok-plugin-input__clear--show')]
+          .filter(visible);
+        if (!clear.length) {
+          addLog('当前任务列表缺少原任务，未找到投放状态筛选的清除按钮');
+          return false;
+        }
+        await safeClick(unique(clear, '追投任务状态清除按钮'), '清除追投任务投放状态筛选', true);
+        await waitFor(() => (all.test(status()) || !status()) && !listIsLoading(drawer, visible), '追投任务历史列表加载', 10000);
+        return true;
       }
 
       function chaseTaskMatches(group, row, planKind) {
@@ -5366,10 +5370,18 @@
         return row.count === group.count || (group.uiSuccess === true && group.count > 0 && row.count === 0);
       }
 
-      async function verifyTasks(waitForRecent, taskIds) {
-        await openTaskCenter();
-        if (state.currentRun.orchestrationId) await includeEndedChaseTasks();
-        await waitFor(function () { return taskRows().length > 0; }, '素材追投任务数据', 10000);
+      async function scanChaseTasks(expected, waitForRecent) {
+        const hits = Object.create(null);
+        for (const group of expected) hits[group.name] = [];
+        try {
+          await waitFor(() => {
+            const { drawer } = context('uni_task_center');
+            return !listIsLoading(drawer, visible) && taskRows().some(row => row.taskId);
+          }, '素材追投任务数据', 10000);
+        } catch (error) {
+          if (error.message !== '等待超时：素材追投任务数据') throw error;
+          return { hits, incompleteScan: false };
+        }
         var firstFooters = Array.from(context('uni_task_center').drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper')).filter(visible);
         if (firstFooters.length > 1) throw new Error('任务分页栏出现多个，无法安全核查');
         if (firstFooters.length === 1) {
@@ -5388,17 +5400,14 @@
             }, '任务列表回到第1页', 8000);
           }
         }
-        var expected = state.currentRun.groups;
         if (waitForRecent) {
-          await waitFor(function () {
-            var listed = taskRows();
-            return expected.some(function (g) {
-              return listed.some(function (row) { return row.name === g.name; });
-            });
-          }, '新追投任务进入调控列表', 20000);
+          try {
+            await waitFor(() => taskRows().some(row => row.taskId && Object.hasOwn(hits, row.name)),
+              '新追投任务进入调控列表', 20000);
+          } catch (error) {
+            if (error.message !== '等待超时：新追投任务进入调控列表') throw error;
+          }
         }
-        var hits = {};
-        expected.forEach(function (g) { hits[g.name] = []; });
         var page = 0;
         var canContinue = true;
         while (page < 20 && canContinue) {
@@ -5422,7 +5431,18 @@
           }, '任务列表翻页', 8000);
           if (page === 20) canContinue = false;
         }
-        var incompleteScan = !canContinue;
+        return { hits, incompleteScan: !canContinue };
+      }
+
+      async function verifyTasks(waitForRecent, taskIds) {
+        await openTaskCenter();
+        const expected = state.currentRun.groups;
+        let scan = await scanChaseTasks(expected, waitForRecent);
+        if (state.currentRun.orchestrationId && !scan.incompleteScan &&
+            expected.some(g => !scan.hits[g.name].length) && await clearChaseStatusFilter()) {
+          scan = await scanChaseTasks(expected, false);
+        }
+        const { hits, incompleteScan } = scan;
         expected.forEach(function (g) {
           var found = hits[g.name] || [];
           if (taskIds?.has(g.name) && (found.length !== 1 || found[0].taskId !== taskIds.get(g.name))) {
@@ -6748,18 +6768,16 @@
         if (result.taskId) return await skipSpeed('已有在投一键调速任务 ' + result.taskId);
         return null;
       };
-      const existing = await checkExisting();
-      if (existing) return existing;
       if (isDry()) {
+        const existing = await checkExisting();
+        if (existing) return existing;
         const { result } = await helperCall('speed', 'inspect', {}, 10000);
         await closeHelper('speed');
         return { note: '演练：首轮预算 ' + (result.budgetCents / 100) + ' 元，时长 ' + result.hours + ' 小时' };
       }
       const peers = readPeerActivity ? await readPeerActivity(step.accountId) : [];
       if (peers.includes('speed')) {
-        const appeared = await checkExisting();
-        if (appeared) return appeared;
-        throw new Error('独立调速助手正在提交或核对，暂未查到在投任务，保留本步');
+        throw new Error('当前账户的独立调速助手正在提交或核对，保留本步');
       }
       let res;
       try { res = await helperCall('speed', 'startFirst', target, 15 * 60000, { sub: 'started' }); }
@@ -6878,7 +6896,8 @@
 
   async function speedResult(st, target) {
     const r = st?.run;
-    if (matchingTarget(r, target) && r.firstOnly && r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) {
+    if (matchingTarget(r, target) && r.firstOnly && ((r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) ||
+        (r.status === 'complete' && !r.pending && r.skippedPriorSubmission))) {
       await closeHelper('speed');
       return { skipped: true, note: r.reason };
     }

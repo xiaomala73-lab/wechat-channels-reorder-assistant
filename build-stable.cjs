@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.16';
+const windowsVersion = '0.2.17';
 const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
@@ -912,6 +912,22 @@ function adaptWindowsSpeed(text) {
     '    if (directFirst && !GM_getValue(firstKey, false)) {');
   text = replaceOnce(text, "'今日已有本助手提交记录，先核对再启动');",
     "(firstOnly && orchestrationId ? '今日已有本助手提交记录，检查本地记录后跳过首轮' : '今日已有本助手提交记录，先核对再启动'));");
+  text = replaceOnce(text, "    run.status = 'submitting';\n    saveRun();\n    log('提交前锁定任务",
+    "    if (orchestratedFirst) run.pending.skipListCheck = true;\n" +
+    "    run.status = 'submitting';\n    saveRun();\n    log('提交前锁定任务");
+  text = replaceOnce(text, '    await waitSubmittedModal(modal);\n    await verifyPending();',
+    '    await waitSubmittedModal(modal);\n' +
+    '    if (orchestratedFirst) {\n' +
+    '      assertLease();\n' +
+    '      run.submittedWithoutReview = { name: run.pending.name, dialogClosedAt: Date.now() };\n' +
+    '      run.pending = null;\n' +
+    "      stopRun('一键调速已提交，弹窗已关闭，继续下一步', 'complete');\n" +
+    '      return;\n' +
+    '    }\n' +
+    '    await verifyPending();');
+  text = replaceOnce(text, "    if (localDay() !== run.day) throw new Error('核对期间已跨日，保留原首轮待核对记录');",
+    "    if (run.pending?.skipListCheck) throw new Error('提交时未能确认弹窗关闭，保留原提交记录，可跳过本步继续');\n" +
+    "    if (localDay() !== run.day) throw new Error('核对期间已跨日，保留原首轮待核对记录');");
   text = replaceOnce(text, '    const hit = scan ? pendingHit(run, scan) : null;\n    if (!hit && canRefresh) {',
     '    const hit = scan ? pendingHit(run, scan) : null;\n' +
     '    delete run.activeDuringVerify;\n' +
@@ -934,6 +950,7 @@ function adaptWindowsSpeed(text) {
     '  }\n\n  async function findActiveSpeedTask() {');
   text = replaceOnce(text, '      retryablePreflight: canRetrySpeedPreflight(r),',
     '      activeDuringVerify: r.activeDuringVerify, skippedPriorSubmission: !!r.skippedPriorSubmission,\n' +
+    '      submittedWithoutReview: !!r.submittedWithoutReview,\n' +
     '      retryablePreflight: canRetrySpeedPreflight(r),');
   return replaceOnce(text, "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');",
     "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对' +\n" +
@@ -951,6 +968,9 @@ function adaptWindowsSpeedRecovery(text) {
     "        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {");
   return replaceOnce(text, '    const r = st?.run;\n    if (matchingTarget(r, target) && r.firstOnly',
     '    const r = st?.run;\n' +
+    "    if (matchingTarget(r, target) && r.firstOnly && r.status === 'complete' && r.submittedWithoutReview && !r.pending && !r.nextAt) {\n" +
+    "      await closeHelper('speed');\n      return { note: r.reason };\n" +
+    '    }\n' +
     "    if (matchingTarget(r, target) && r.firstOnly && ((r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) ||\n" +
     "        (r.status === 'complete' && !r.pending && r.skippedPriorSubmission))) {\n" +
     "      await closeHelper('speed');\n      return { skipped: true, note: r.reason };\n" +

@@ -123,7 +123,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.16$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.17$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -1050,6 +1050,53 @@ test('Windows formal speed opens setup directly and skips a locally recorded sub
   assert.deepEqual(events, ['opened']);
   assert.equal(run.skippedPriorSubmission, true);
   assert.equal(run.status, 'complete');
+});
+
+test('Windows speed completes after the submit dialog closes without opening the task list', async () => {
+  const submitFrom = script.indexOf('async function submitOnce(directFirst = false)');
+  const submitTo = script.indexOf('async function refreshBeforeNextRound(', submitFrom);
+  const resultFrom = script.indexOf('async function speedResult(');
+  const resultTo = script.indexOf('async function monitorChase(', resultFrom);
+  const verifyFrom = script.indexOf('async function verifyFirstSpeedPending(');
+  const verifyTo = script.indexOf('async function verifyPending(', verifyFrom);
+  const target = { accountId: 'a', planId: 'p', orchestrationId: 'run:1' };
+  const run = { ...target, status: 'scheduled', firstOnly: true, day: 'today', budgetCents: 20000, capCents: 160000 };
+  const button = { disabled: false };
+  const modal = { querySelectorAll: () => [button] };
+  const events = [];
+  let dialogCloses = false;
+  let submitMarker = false;
+  const api = vm.runInNewContext(script.slice(submitFrom, submitTo) + script.slice(resultFrom, resultTo) +
+    script.slice(verifyFrom, verifyTo) + '({ submitOnce, speedResult, verifyFirstSpeedPending });', {
+    state: { run }, document: { hidden: false }, localDay: () => 'today', assertIdentity() {}, assertLease() {}, phase() {},
+    GM_getValue: () => submitMarker, GM_setValue: () => { submitMarker = true; },
+    firstSubmitKey: () => 'first', taskName: () => 'original-name', yuan: cents => cents / 100,
+    openCreateModal: () => modal, prepareModal: async () => {},
+    one: list => list[0], text: () => '提交', saveRun() {}, log() {},
+    click: async el => { assert.equal(el, button); events.push('submit'); },
+    waitSubmittedModal: async () => { if (!dialogCloses) throw new Error('dialog still open'); },
+    verifyPending: () => assert.fail('must not scan after submit'),
+    scanToday: () => assert.fail('must not scan on interrupted recovery'),
+    stopRun: (reason, status) => Object.assign(run, { reason, status, nextAt: 0 }),
+    matchingTarget: (record, expected) => ['accountId', 'planId', 'orchestrationId'].every(key => record[key] === expected[key]),
+    closeHelper: () => { events.push('close helper'); },
+  });
+
+  await assert.rejects(api.submitOnce(true), /dialog still open/);
+  assert.equal(run.pending.skipListCheck, true);
+  assert.equal(run.submittedWithoutReview, undefined);
+  await assert.rejects(api.verifyFirstSpeedPending(run), /可跳过本步继续/);
+  await assert.rejects(api.speedResult({ run }, target), /结果需核对/);
+
+  Object.assign(run, { status: 'scheduled', pending: null });
+  submitMarker = false;
+  dialogCloses = true;
+  await api.submitOnce(true);
+  assert.equal(run.submittedWithoutReview.name, 'original-name');
+  assert.equal(run.pending, null);
+  assert.equal(run.status, 'complete');
+  assert.match((await api.speedResult({ run }, target)).note, /继续下一步/);
+  assert.deepEqual(events, ['submit', 'submit', 'close helper']);
 });
 
 test('a matching active speed task in dry run is marked skipped and the next step runs', async () => {

@@ -4,7 +4,7 @@
 
 ## 安装与订阅
 
-**Windows 正式版安装入口** · [千川总控 v0.2.16（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.17（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
 **Android 安装入口** · [千川总控 v0.2.11（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
@@ -26,7 +26,7 @@ Windows v0.2.16 优先在当前任务表核对追投任务。原任务找不到�
 
 此版兼容桌面 Tampermonkey 5.5.1。三个独立助手可以保持启用，并且可在总控完成或暂停后单独执行。总控遇到当前标签页已有独立调速运行时，会在新标签页继续。安装后刷新方舟和千川，首次运行保留「演练模式」。
 
-Windows 正式运行时，直播调速首轮从计划行的「一键调速 +」直接打开设置。脚本已有当天提交记录或同计划运行记录时跳过，提交后仍会核对结果。
+Windows 正式运行时，直播调速首轮从计划行的「一键调速 +」直接打开设置。脚本已有当天提交记录或同计划运行记录时跳过。v0.2.17 起，提交弹窗关闭后直接进入下一步。关闭前流程中断时保留原提交记录。
 
 调速首轮按原任务名、预算和时长核对，未命中时最多刷新一次再读一次列表。从原千川页「从断点继续」只核对一次原提交，结果未确认时保留待核对记录。
 

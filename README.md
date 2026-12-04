@@ -6,11 +6,11 @@
 
 **Windows 正式版安装入口** · [千川总控 v0.2.17（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**Android 安装入口** · [千川总控 v0.2.11（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+**Android 安装入口** · [千川总控 v0.2.12（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
 安卓 Firefox 安装 [Tampermonkey 扩展](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)，再打开安卓版安装地址。方舟和千川使用「桌面版网站」。登录后从方舟先跑演练，运行时保持浏览器前台并保留启动页。切户卡住时，切回启动页等待下一户。 [Firefox 桌面版网站说明](https://support.mozilla.org/en-US/kb/how-do-i-change-desktop-view-firefox-android)
 
-安卓 v0.2.11 使用安卓素材表与分页识别，演练也会读表。旧版停在「素材表格和分页栏加载」时覆盖安装、刷新原千川页，再点「从断点继续」。安卓调速首轮只读核对一次，并显示核对到的任务状态。
+安卓 v0.2.12 使用安卓素材表和分页识别。直播一键调速直接设置，提交弹窗关闭后继续下一步。追投优先核对当前任务表，原任务找不到时再尝试查看历史记录。
 
 Windows v0.2.11 支持关闭「全店托管升级」和「千川体验小调研」。导航阶段遇到无法关闭的普通弹窗时，保存当前步骤后自动刷新一次。刷新后弹窗仍挡住或需要验证、确认时，保留断点。
 

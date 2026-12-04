@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const windowsVersion = '0.2.17';
-const androidVersion = '0.2.11';
+const androidVersion = '0.2.12';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -741,7 +741,7 @@ function chaseTaskMatches(group, row, planKind) {
   return row.count === group.count || (group.uiSuccess === true && group.count > 0 && row.count === 0);
 }
 
-function adaptWindowsChaseHelper(text) {
+function adaptChaseVerification(text) {
   const helperSource = fn => fn.toString().split('\n').map(line => '  ' + line).join('\n');
   text = replaceOnce(text, '  function autoRunSummary(r) {', helperSource(productChaseZeroVideoTasks) + '\n\n  function autoRunSummary(r) {');
   text = replaceOnce(text, "  async function verifyTasks(waitForRecent) {\n    await openTaskCenter();\n" +
@@ -893,12 +893,14 @@ async function clearSpeedTaskSearch(drawer) {
   }
 }
 
-function adaptWindowsSpeed(text) {
-  const clear = clearSpeedTaskSearch.toString().split('\n').map(line => '  ' + line).join('\n');
-  text = replaceOnce(text, '  async function openTasks() {', clear + '\n\n  async function openTasks() {');
-  text = replaceOnce(text, "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);",
-    "    await clearSpeedTaskSearch(drawer);\n" +
-    "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);");
+function adaptOrchestratedSpeed(text, android) {
+  if (!android) {
+    const clear = clearSpeedTaskSearch.toString().split('\n').map(line => '  ' + line).join('\n');
+    text = replaceOnce(text, '  async function openTasks() {', clear + '\n\n  async function openTasks() {');
+    text = replaceOnce(text, "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);",
+      "    await clearSpeedTaskSearch(drawer);\n" +
+      "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);");
+  }
   text = replaceOnce(text, '    if (run.firstOnly) {\n      let existing;',
     '    const orchestratedFirst = run.firstOnly && !!run.orchestrationId;\n' +
     '    if (run.firstOnly && !orchestratedFirst) {\n      let existing;');
@@ -952,12 +954,13 @@ function adaptWindowsSpeed(text) {
     '      activeDuringVerify: r.activeDuringVerify, skippedPriorSubmission: !!r.skippedPriorSubmission,\n' +
     '      submittedWithoutReview: !!r.submittedWithoutReview,\n' +
     '      retryablePreflight: canRetrySpeedPreflight(r),');
+  if (android) return adaptAndroidSpeed(text);
   return replaceOnce(text, "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');",
     "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对' +\n" +
     "      (hit.state ? '，平台显示：' + hit.state : ''), 'complete');");
 }
 
-function adaptWindowsSpeedRecovery(text) {
+function adaptSpeedRecovery(text) {
   text = replaceOnce(text, "      const existing = await checkExisting();\n      if (existing) return existing;\n      if (isDry()) {",
     "      if (isDry()) {\n        const existing = await checkExisting();\n        if (existing) return existing;");
   text = replaceOnce(text, "        const appeared = await checkExisting();\n        if (appeared) return appeared;\n" +
@@ -1011,7 +1014,7 @@ function adaptWindowsGovernor(text) {
     "await runWindowsGovernorWrite('execute', target, { expected: pv, orchestrationId: target.orchestrationId },");
 }
 
-function adaptWindowsChaseRecovery(text) {
+function adaptChaseRecovery(text, android) {
   text = replaceOnce(text, "      const last = st.lastRun;\n      if (!matchingTarget(last, target)",
     '      const last = st.lastRun;\n' +
     '      if (step.chaseTaskRefreshRunId && last?.id !== step.chaseTaskRefreshRunId) {\n' +
@@ -1025,6 +1028,7 @@ function adaptWindowsChaseRecovery(text) {
     '        saveRun(current);\n' +
     '        await sleep(8000);\n' +
     '        checkStop();\n' +
+    (android ? "        if (document.hidden) throw new Error('千川标签页在后台，请切回原标签页从断点核对追投任务');\n" : '') +
     '        location.reload();\n' +
     '        await sleep(12000);\n' +
     "        throw new Error('追投核对刷新未完成，请在原千川标签页从断点继续');\n" +
@@ -1053,17 +1057,14 @@ function packageHelper(directory, [name, stem, currentVersion, nextFunction, roo
   const replacements = text.split(rootLiteral).length - 1;
   if (replacements !== (name === 'chase' ? 2 : 1)) throw new Error('Unexpected root id references: ' + stem);
   text = text.replaceAll(rootLiteral, "'" + root + "-bundled'");
-  if (name === 'speed') text = adaptSpeedHelper(text);
-  if (name === 'speed' && !android) text = adaptWindowsSpeed(text);
+  if (name === 'speed') text = adaptOrchestratedSpeed(adaptSpeedHelper(text), android);
   if (name === 'governor') text = adaptGovernorHelper(text);
   if (name === 'governor' && !android) {
     const marker = '      // Read the current task table; never switch pages or reuse a stale row for a write.';
     text = replaceOnce(text, marker, "      if (p.params.action === 'live-budget') await openTaskView();\n" + marker);
   }
-  if (name === 'chase') text = adaptChaseHelper(text);
-  if (name === 'chase' && !android) text = adaptWindowsChaseHelper(text);
+  if (name === 'chase') text = adaptChaseVerification(adaptChaseHelper(text));
   if (android) {
-    if (name === 'speed') text = adaptAndroidSpeed(text);
     const styles = name === 'chase' ? "'</style>'," : '</style>`';
     const override = name === 'chase' ? "'" + androidHelperCss + "',\n      '</style>'," :
       androidHelperCss + '\n    </style>`';
@@ -1491,9 +1492,8 @@ function build(directory, { android = false } = {}) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
-  if (android) return adaptAndroid(text);
-  text = adaptWindowsChaseRecovery(adaptWindowsSpeedRecovery(adaptWindowsGovernor(adaptWindowsPopups(text))));
-  return text;
+  text = adaptChaseRecovery(adaptSpeedRecovery(text), android);
+  return android ? adaptAndroid(text) : adaptWindowsGovernor(adaptWindowsPopups(text));
 }
 
 if (require.main === module) {

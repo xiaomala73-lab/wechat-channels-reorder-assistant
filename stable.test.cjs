@@ -132,7 +132,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.11$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.12$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -390,7 +390,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.11/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.12/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -981,6 +981,22 @@ test('Windows refreshes an exact product chase task showing zero videos only onc
   assert.equal(reloads, 1);
 });
 
+test('Android keeps the original chase checkpoint when the tab is in the background', async () => {
+  const start = androidScript.indexOf('async function monitorChase(');
+  const end = androidScript.indexOf('// ----------------------------- 主循环', start);
+  const step = { sub: 'started', startedAt: Date.now(), cmdId: 'command' };
+  const run = { idx: 0, steps: [step] };
+  const monitor = vm.runInNewContext(androidScript.slice(start, end) + 'monitorChase;', {
+    CHASE_MAX_MINUTES: 1, checkStop: () => run, setPhase() {}, dismissKnownPopups() {},
+    helperStatus: () => ({ lastCmd: { id: 'command', state: 'done' },
+      lastRun: { id: 'original', recheckable: true, zeroVideoTasks: ['任务显示 0 条视频'] } }),
+    matchingTarget: () => true, sleep: async () => {}, runLog() {}, saveRun() {},
+    document: { hidden: true }, location: { reload: () => assert.fail('must not refresh a background Android tab') },
+  });
+  await assert.rejects(monitor({}), /标签页在后台/);
+  assert.equal(step.chaseTaskRefreshRunId, 'original');
+});
+
 test('a standalone speed scheduler keeps its original tab when the total continues', async () => {
   const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=1835686976036939',
     [{ id: 'qc-live-speed-scheduler-root', busy: true }]);
@@ -1052,52 +1068,54 @@ test('Windows formal speed opens setup directly and skips a locally recorded sub
   assert.equal(run.status, 'complete');
 });
 
-test('Windows speed completes after the submit dialog closes without opening the task list', async () => {
-  const submitFrom = script.indexOf('async function submitOnce(directFirst = false)');
-  const submitTo = script.indexOf('async function refreshBeforeNextRound(', submitFrom);
-  const resultFrom = script.indexOf('async function speedResult(');
-  const resultTo = script.indexOf('async function monitorChase(', resultFrom);
-  const verifyFrom = script.indexOf('async function verifyFirstSpeedPending(');
-  const verifyTo = script.indexOf('async function verifyPending(', verifyFrom);
-  const target = { accountId: 'a', planId: 'p', orchestrationId: 'run:1' };
-  const run = { ...target, status: 'scheduled', firstOnly: true, day: 'today', budgetCents: 20000, capCents: 160000 };
-  const button = { disabled: false };
-  const modal = { querySelectorAll: () => [button] };
-  const events = [];
-  let dialogCloses = false;
-  let submitMarker = false;
-  const api = vm.runInNewContext(script.slice(submitFrom, submitTo) + script.slice(resultFrom, resultTo) +
-    script.slice(verifyFrom, verifyTo) + '({ submitOnce, speedResult, verifyFirstSpeedPending });', {
-    state: { run }, document: { hidden: false }, localDay: () => 'today', assertIdentity() {}, assertLease() {}, phase() {},
-    GM_getValue: () => submitMarker, GM_setValue: () => { submitMarker = true; },
-    firstSubmitKey: () => 'first', taskName: () => 'original-name', yuan: cents => cents / 100,
-    openCreateModal: () => modal, prepareModal: async () => {},
-    one: list => list[0], text: () => '提交', saveRun() {}, log() {},
-    click: async el => { assert.equal(el, button); events.push('submit'); },
-    waitSubmittedModal: async () => { if (!dialogCloses) throw new Error('dialog still open'); },
-    verifyPending: () => assert.fail('must not scan after submit'),
-    scanToday: () => assert.fail('must not scan on interrupted recovery'),
-    stopRun: (reason, status) => Object.assign(run, { reason, status, nextAt: 0 }),
-    matchingTarget: (record, expected) => ['accountId', 'planId', 'orchestrationId'].every(key => record[key] === expected[key]),
-    closeHelper: () => { events.push('close helper'); },
+for (const [platform, bundle] of [['Windows', script], ['Android', androidScript]]) {
+  test(platform + ' speed completes after the submit dialog closes without opening the task list', async () => {
+    const submitFrom = bundle.indexOf('async function submitOnce(directFirst = false)');
+    const submitTo = bundle.indexOf('async function refreshBeforeNextRound(', submitFrom);
+    const resultFrom = bundle.indexOf('async function speedResult(');
+    const resultTo = bundle.indexOf('async function monitorChase(', resultFrom);
+    const verifyFrom = bundle.indexOf('async function verifyFirstSpeedPending(');
+    const verifyTo = bundle.indexOf('async function verifyPending(', verifyFrom);
+    const target = { accountId: 'a', planId: 'p', orchestrationId: 'run:1' };
+    const run = { ...target, status: 'scheduled', firstOnly: true, day: 'today', budgetCents: 20000, capCents: 160000 };
+    const button = { disabled: false };
+    const modal = { querySelectorAll: () => [button] };
+    const events = [];
+    let dialogCloses = false;
+    let submitMarker = false;
+    const api = vm.runInNewContext(bundle.slice(submitFrom, submitTo) + bundle.slice(resultFrom, resultTo) +
+      bundle.slice(verifyFrom, verifyTo) + '({ submitOnce, speedResult, verifyFirstSpeedPending });', {
+      state: { run }, document: { hidden: false }, localDay: () => 'today', assertIdentity() {}, assertLease() {}, phase() {},
+      GM_getValue: () => submitMarker, GM_setValue: () => { submitMarker = true; },
+      firstSubmitKey: () => 'first', taskName: () => 'original-name', yuan: cents => cents / 100,
+      openCreateModal: () => modal, prepareModal: async () => {},
+      one: list => list[0], text: () => '提交', saveRun() {}, log() {},
+      click: async el => { assert.equal(el, button); events.push('submit'); },
+      waitSubmittedModal: async () => { if (!dialogCloses) throw new Error('dialog still open'); },
+      verifyPending: () => assert.fail('must not scan after submit'),
+      scanToday: () => assert.fail('must not scan on interrupted recovery'),
+      stopRun: (reason, status) => Object.assign(run, { reason, status, nextAt: 0 }),
+      matchingTarget: (record, expected) => ['accountId', 'planId', 'orchestrationId'].every(key => record[key] === expected[key]),
+      closeHelper: () => { events.push('close helper'); },
+    });
+
+    await assert.rejects(api.submitOnce(true), /dialog still open/);
+    assert.equal(run.pending.skipListCheck, true);
+    assert.equal(run.submittedWithoutReview, undefined);
+    await assert.rejects(api.verifyFirstSpeedPending(run), /可跳过本步继续/);
+    await assert.rejects(api.speedResult({ run }, target), /结果需核对/);
+
+    Object.assign(run, { status: 'scheduled', pending: null });
+    submitMarker = false;
+    dialogCloses = true;
+    await api.submitOnce(true);
+    assert.equal(run.submittedWithoutReview.name, 'original-name');
+    assert.equal(run.pending, null);
+    assert.equal(run.status, 'complete');
+    assert.match((await api.speedResult({ run }, target)).note, /继续下一步/);
+    assert.deepEqual(events, ['submit', 'submit', 'close helper']);
   });
-
-  await assert.rejects(api.submitOnce(true), /dialog still open/);
-  assert.equal(run.pending.skipListCheck, true);
-  assert.equal(run.submittedWithoutReview, undefined);
-  await assert.rejects(api.verifyFirstSpeedPending(run), /可跳过本步继续/);
-  await assert.rejects(api.speedResult({ run }, target), /结果需核对/);
-
-  Object.assign(run, { status: 'scheduled', pending: null });
-  submitMarker = false;
-  dialogCloses = true;
-  await api.submitOnce(true);
-  assert.equal(run.submittedWithoutReview.name, 'original-name');
-  assert.equal(run.pending, null);
-  assert.equal(run.status, 'complete');
-  assert.match((await api.speedResult({ run }, target)).note, /继续下一步/);
-  assert.deepEqual(events, ['submit', 'submit', 'close helper']);
-});
+}
 
 test('a matching active speed task in dry run is marked skipped and the next step runs', async () => {
   const from = script.indexOf('  const STEPS = {');
@@ -1443,51 +1461,53 @@ test('chase verification selects the platform task label for live and product pl
   }
 });
 
-test('chase reads visible original tasks before clearing status to find ended originals', async () => {
-  const from = script.indexOf('async function clearChaseStatusFilter()');
-  const to = script.indexOf('function validateConfig(', from);
-  const group = { name: 'original', taskId: 'original-id', count: 3, budget: 200, hours: 2, status: 'mismatch' };
-  const state = { config: { planKind: 'product' }, currentRun: { orchestrationId: 'run:5', groups: [group] } };
-  const row = { ...group, state: '调控中', taskId: 'different-id' };
-  const input = { value: '调控中' };
-  const clear = { label: '清除' };
-  const filter = { label: '投放状态：', querySelector: () => input, querySelectorAll: () => [clear] };
-  const clicks = [];
-  const verify = vm.runInNewContext(script.slice(from, to) + 'verifyTasks;', {
-    state, openTaskCenter: async () => {},
-    taskRows: () => row.state === '调控中' || !input.value ? [row] : [{ ...row, name: 'different-task' }],
-    waitFor: predicate => { const result = predicate(); assert.ok(result); return result; },
-    context: () => ({ drawer: { querySelectorAll: selector => selector.endsWith('oc-filter-select-filter') ? [filter] : [] } }),
-    visible: () => true, exactText: el => el.label, unique: list => list[0], listIsLoading: () => false,
-    safeClick: async el => {
-      assert.equal(el, clear);
-      clicks.push(el);
-      input.value = '';
-    },
-    saveJournal() {}, addLog() {},
+for (const [platform, bundle] of [['Windows', script], ['Android', androidScript]]) {
+  test(platform + ' chase reads visible original tasks before clearing status to find ended originals', async () => {
+    const from = bundle.indexOf('async function clearChaseStatusFilter()');
+    const to = bundle.indexOf('function validateConfig(', from);
+    const group = { name: 'original', taskId: 'original-id', count: 3, budget: 200, hours: 2, status: 'mismatch' };
+    const state = { config: { planKind: 'product' }, currentRun: { orchestrationId: 'run:5', groups: [group] } };
+    const row = { ...group, state: '调控中', taskId: 'different-id' };
+    const input = { value: '调控中' };
+    const clear = { label: '清除' };
+    const filter = { label: '投放状态：', querySelector: () => input, querySelectorAll: () => [clear] };
+    const clicks = [];
+    const verify = vm.runInNewContext(bundle.slice(from, to) + 'verifyTasks;', {
+      state, openTaskCenter: async () => {},
+      taskRows: () => row.state === '调控中' || !input.value ? [row] : [{ ...row, name: 'different-task' }],
+      waitFor: predicate => { const result = predicate(); assert.ok(result); return result; },
+      context: () => ({ drawer: { querySelectorAll: selector => selector.endsWith('oc-filter-select-filter') ? [filter] : [] } }),
+      visible: () => true, exactText: el => el.label, unique: list => list[0], listIsLoading: () => false,
+      safeClick: async el => {
+        assert.equal(el, clear);
+        clicks.push(el);
+        input.value = '';
+      },
+      saveJournal() {}, addLog() {},
+    });
+    const original = new Map([[group.name, group.taskId]]);
+    const otherTaskID = row.taskId;
+    row.taskId = group.taskId;
+    assert.equal(await verify(false, original), true);
+    assert.deepEqual(clicks, []);
+    row.taskId = otherTaskID;
+    assert.equal(await verify(false, original), false);
+    assert.deepEqual(clicks, []);
+    assert.equal(group.taskId, 'original-id');
+    row.taskId = group.taskId;
+    row.count = 0;
+    assert.equal(await verify(false, original), false);
+    row.state = '调控结束';
+    assert.equal(await verify(false, original), false);
+    assert.deepEqual(clicks, [clear]);
+    group.uiSuccess = true;
+    row.state = '调控结束 手动结束';
+    assert.equal(await verify(false, original), false);
+    row.state = '调控结束';
+    assert.equal(await verify(false, original), true);
+    assert.equal(group.status, 'verified');
   });
-  const original = new Map([[group.name, group.taskId]]);
-  const otherTaskID = row.taskId;
-  row.taskId = group.taskId;
-  assert.equal(await verify(false, original), true);
-  assert.deepEqual(clicks, []);
-  row.taskId = otherTaskID;
-  assert.equal(await verify(false, original), false);
-  assert.deepEqual(clicks, []);
-  assert.equal(group.taskId, 'original-id');
-  row.taskId = group.taskId;
-  row.count = 0;
-  assert.equal(await verify(false, original), false);
-  row.state = '调控结束';
-  assert.equal(await verify(false, original), false);
-  assert.deepEqual(clicks, [clear]);
-  group.uiSuccess = true;
-  row.state = '调控结束 手动结束';
-  assert.equal(await verify(false, original), false);
-  row.state = '调控结束';
-  assert.equal(await verify(false, original), true);
-  assert.equal(group.status, 'verified');
-});
+}
 
 test('breakpoint recheck uses only the original chase run and leaves later attempts untouched', async () => {
   const from = script.indexOf('async function recheckPending(target = null)');

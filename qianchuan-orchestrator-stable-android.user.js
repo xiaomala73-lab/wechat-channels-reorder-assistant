@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.13
+// @version      0.2.14
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.13';
+  const VERSION = '0.2.14';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -565,7 +565,8 @@
     function checkArkRedirect(run) {
       const url = new URL(location.href);
       if (url.origin !== 'https://agent.oceanengine.com' || url.pathname !== '/agent/redirect/eshop' ||
-          !run.closeTabTicket || url.searchParams.get('qcOrchTab') !== run.closeTabTicket ||
+          !(run.androidAccountNavigation?.ticket || run.closeTabTicket) ||
+          url.searchParams.get('qcOrchTab') !== (run.androidAccountNavigation?.ticket || run.closeTabTicket) ||
           url.searchParams.get('accountId') !== run.accountId) return false;
       let message = '';
       try {
@@ -573,6 +574,7 @@
         if (payload?.code && typeof payload.msg === 'string') message = payload.msg;
       } catch (_) { return false; }
       if (!/无权跳转该客户|权限不足|登录失效|请先登录/.test(message)) return false;
+      delete run.androidAccountNavigation;
       run.tabTransfer = { accountId: run.accountId, ticket: crypto.randomUUID(), handoff: false, previousTicket: run.closeTabTicket };
       run.claimUntil = 0;
       pause(run, '方舟无法打开千川户 ' + run.accountId + '（' + message + '）。请在方舟确认访问权限后继续打开账户');
@@ -596,6 +598,10 @@
       try {
         if (!transfer) {
           if (run.claimUntil && Date.now() >= run.claimUntil) {
+            if (run.androidAccountNavigation) {
+              delete run.androidAccountNavigation;
+              queueAccountTab(run, run.accountId);
+            }
             pause(run, '未进入千川户 ' + run.accountId + '，请在打开的标签页检查登录或账户权限，然后从断点继续');
           }
           return;
@@ -712,7 +718,8 @@
   }
 
   function belongsToHandoff(run) {
-    return !run.tabTransfer && (!run.handoff || (run.handoff.from !== TAB &&
+    return !run.tabTransfer && (!run.androidAccountNavigation || run.androidAccountNavigation.owner === TAB) &&
+      (!run.handoff || (run.handoff.from !== TAB &&
       new URL(location.href).searchParams.get('qcOrchTab') === run.handoff.token));
   }
 
@@ -6997,6 +7004,7 @@
             return;
           }
           run.tab = TAB;
+          delete run.androidAccountNavigation;
           delete run.handoff;
           runLog(run, '在当前千川标签页接管流程');
           saveRun(run);
@@ -7044,9 +7052,7 @@
           run.idx++;
           const next = run.steps[run.idx];
           if (cur.kind === 'finish' && next?.kind === 'enter' && cur.accountId !== next.accountId) {
-            queueAccountTab(run, next.accountId);
-            saveRun(run);
-            accountTabs.sync();
+            navigateAndroidAccount(run, next.accountId);
             break;
           }
           saveRun(run);
@@ -7360,6 +7366,32 @@
     if (TAB && typeof GM_openInTab === 'function' && typeof navigator.locks?.request === 'function') return true;
     alert('当前安卓浏览器缺少油猴标签页接口或跨页运行锁。请在支持 Tampermonkey 的安卓浏览器中打开。');
     return false;
+  }
+
+  function navigateAndroidAccount(run, accountId) {
+    const navigation = { owner: TAB, ticket: crypto.randomUUID() };
+    const url = new URL('/agent/redirect/eshop', 'https://agent.oceanengine.com');
+    url.searchParams.set('accountId', accountId);
+    url.searchParams.set('qcOrchTab', navigation.ticket);
+    run.androidAccountNavigation = navigation;
+    run.accountId = accountId;
+    run.tab = '';
+    run.claimUntil = Date.now() + 3 * 60000;
+    run.phase = '在当前工作标签页切换到千川户 ' + accountId;
+    runLog(run, run.phase);
+    saveRun(run);
+    try {
+      location.assign(url.href);
+    } catch (error) {
+      delete run.androidAccountNavigation;
+      queueAccountTab(run, accountId);
+      const step = run.steps[run.idx];
+      run.status = 'error';
+      run.phase = '账户切换暂停：无法在当前工作标签页打开下一户';
+      run.error = { code: step.code, title: step.title, reason: error.message, at: Date.now(), url: location.href };
+      runLog(run, run.phase);
+      saveRun(run);
+    }
   }
 
   function startHere() {

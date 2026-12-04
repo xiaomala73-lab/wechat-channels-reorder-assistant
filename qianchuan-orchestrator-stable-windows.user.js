@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.16
+// @version      0.2.17
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.16';
+  const VERSION = '0.2.17';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -1589,6 +1589,7 @@
       }
       async function verifyFirstSpeedPending(run) {
         assertLease();
+        if (run.pending?.skipListCheck) throw new Error('提交时未能确认弹窗关闭，保留原提交记录，可跳过本步继续');
         if (localDay() !== run.day) throw new Error('核对期间已跨日，保留原首轮待核对记录');
         phase('按原任务名称只读核对调速首轮，不重复提交');
         const canRefresh = run.status === 'submitting' && !run.verificationRefresh;
@@ -1816,11 +1817,19 @@
         GM_setValue(firstKey, true);
         if (directFirst) run.lastTodayCents = run.budgetCents;
         run.pending = { name, budgetCents: run.budgetCents, clickedAt: Date.now(), hiddenAtSubmit: document.hidden };
+        if (orchestratedFirst) run.pending.skipListCheck = true;
         run.status = 'submitting';
         saveRun();
         log('提交前锁定任务 ' + name + '；预算 ' + yuan(run.budgetCents) + ' 元，时长 ' + run.hours + ' 小时；页面' + (document.hidden ? '位于后台' : '位于前台'));
         await click(submit, '提交一键起量任务');
         await waitSubmittedModal(modal);
+        if (orchestratedFirst) {
+          assertLease();
+          run.submittedWithoutReview = { name: run.pending.name, dialogClosedAt: Date.now() };
+          run.pending = null;
+          stopRun('一键调速已提交，弹窗已关闭，继续下一步', 'complete');
+          return;
+        }
         await verifyPending();
       }
       async function refreshBeforeNextRound(run) {
@@ -2297,6 +2306,7 @@
           planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
           confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '',
           activeDuringVerify: r.activeDuringVerify, skippedPriorSubmission: !!r.skippedPriorSubmission,
+          submittedWithoutReview: !!r.submittedWithoutReview,
           retryablePreflight: canRetrySpeedPreflight(r), orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
           reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
       }
@@ -6896,6 +6906,10 @@
 
   async function speedResult(st, target) {
     const r = st?.run;
+    if (matchingTarget(r, target) && r.firstOnly && r.status === 'complete' && r.submittedWithoutReview && !r.pending && !r.nextAt) {
+      await closeHelper('speed');
+      return { note: r.reason };
+    }
     if (matchingTarget(r, target) && r.firstOnly && ((r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) ||
         (r.status === 'complete' && !r.pending && r.skippedPriorSubmission))) {
       await closeHelper('speed');

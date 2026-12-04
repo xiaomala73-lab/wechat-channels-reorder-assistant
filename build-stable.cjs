@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const windowsVersion = '0.2.17';
-const androidVersion = '0.2.13';
+const androidVersion = '0.2.14';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -119,6 +119,32 @@ function androidMayStart() {
   if (TAB && typeof GM_openInTab === 'function' && typeof navigator.locks?.request === 'function') return true;
   alert('当前安卓浏览器缺少油猴标签页接口或跨页运行锁。请在支持 Tampermonkey 的安卓浏览器中打开。');
   return false;
+}
+
+function navigateAndroidAccount(run, accountId) {
+  const navigation = { owner: TAB, ticket: crypto.randomUUID() };
+  const url = new URL('/agent/redirect/eshop', 'https://agent.oceanengine.com');
+  url.searchParams.set('accountId', accountId);
+  url.searchParams.set('qcOrchTab', navigation.ticket);
+  run.androidAccountNavigation = navigation;
+  run.accountId = accountId;
+  run.tab = '';
+  run.claimUntil = Date.now() + 3 * 60000;
+  run.phase = '在当前工作标签页切换到千川户 ' + accountId;
+  runLog(run, run.phase);
+  saveRun(run);
+  try {
+    location.assign(url.href);
+  } catch (error) {
+    delete run.androidAccountNavigation;
+    queueAccountTab(run, accountId);
+    const step = run.steps[run.idx];
+    run.status = 'error';
+    run.phase = '账户切换暂停：无法在当前工作标签页打开下一户';
+    run.error = { code: step.code, title: step.title, reason: error.message, at: Date.now(), url: location.href };
+    runLog(run, run.phase);
+    saveRun(run);
+  }
 }
 
 function source(directory, stem, currentVersion) {
@@ -1159,7 +1185,7 @@ function adaptAndroid(text) {
   text = replaceOnce(text, ';bottom:${ui.launcherBottom}px', '');
   text = replaceOnce(text, '<small>v${VERSION} · 只做导航和调用助手', '<small>安卓 v${VERSION} · 只做导航和调用助手');
 
-  const functions = [androidViewportGeometry, placeAndroidPanels, watchAndroidForeground, androidMayStart]
+  const functions = [androidViewportGeometry, placeAndroidPanels, watchAndroidForeground, androidMayStart, navigateAndroidAccount]
     .map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : '').join('\n'));
   text = replaceOnce(text, '  function startHere() {', functions.join('\n\n') + '\n\n  function startHere() {\n' +
     '    if (!androidMayStart()) return;');
@@ -1169,6 +1195,25 @@ function adaptAndroid(text) {
     '    if (location.origin !== QC || !TAB || document.hidden) return;');
   text = replaceOnce(text, "      while (true) {\n        let run = loadRun();",
     "      while (!document.hidden) {\n        let run = loadRun();");
+  text = replaceOnce(text, "            queueAccountTab(run, next.accountId);\n            saveRun(run);\n            accountTabs.sync();",
+    '            navigateAndroidAccount(run, next.accountId);');
+  text = replaceOnce(text, '    return !run.tabTransfer && (!run.handoff ||',
+    '    return !run.tabTransfer && (!run.androidAccountNavigation || run.androidAccountNavigation.owner === TAB) &&\n' +
+    '      (!run.handoff ||');
+  text = replaceOnce(text, "          run.tab = TAB;\n          delete run.handoff;",
+    '          run.tab = TAB;\n          delete run.androidAccountNavigation;\n          delete run.handoff;');
+  text = replaceOnce(text, "          !run.closeTabTicket || url.searchParams.get('qcOrchTab') !== run.closeTabTicket ||",
+    "          !(run.androidAccountNavigation?.ticket || run.closeTabTicket) ||\n" +
+    "          url.searchParams.get('qcOrchTab') !== (run.androidAccountNavigation?.ticket || run.closeTabTicket) ||");
+  text = replaceOnce(text, "      run.tabTransfer = { accountId: run.accountId, ticket: crypto.randomUUID(), handoff: false, previousTicket: run.closeTabTicket };",
+    '      delete run.androidAccountNavigation;\n' +
+    '      run.tabTransfer = { accountId: run.accountId, ticket: crypto.randomUUID(), handoff: false, previousTicket: run.closeTabTicket };');
+  text = replaceOnce(text, "            pause(run, '未进入千川户 ' + run.accountId",
+    "            if (run.androidAccountNavigation) {\n" +
+    "              delete run.androidAccountNavigation;\n" +
+    "              queueAccountTab(run, run.accountId);\n" +
+    "            }\n" +
+    "            pause(run, '未进入千川户 ' + run.accountId");
   text = replaceOnce(text, "  function claimRunIfMine() {\n    if (location.origin !== QC || !TAB) return;",
     "  function claimRunIfMine() {\n    if (location.origin !== QC || !TAB || document.hidden) return;");
   text = replaceOnce(text, " : '等待新打开的千川标签页接管…'",

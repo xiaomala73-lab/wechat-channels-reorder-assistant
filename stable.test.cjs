@@ -11,7 +11,8 @@ const { build } = require('./build-stable.cjs');
 const script = build(__dirname);
 const androidScript = build(__dirname, { android: true });
 const withFixture = source => source.replace(/\}\)\(\);\s*$/,
-  '\n  globalThis.testApi = { waitHelper, sendCommand, loadRun, saveRun, newRun, queueAccountTab, standalonePreflight, belongsToHandoff, TAB };\n})();\n');
+  '\n  globalThis.testApi = { waitHelper, sendCommand, loadRun, saveRun, newRun, queueAccountTab, standalonePreflight, belongsToHandoff, TAB,\n' +
+  "    navigateAndroidAccount: typeof navigateAndroidAccount === 'function' ? navigateAndroidAccount : null };\n})();\n");
 
 function runPage(url, existing = [], options = {}) {
   const { deferClose = false, values, sessionValues, pageText = '', android = false,
@@ -30,6 +31,7 @@ function runPage(url, existing = [], options = {}) {
   const closed = [];
   const tabs = [];
   const events = [];
+  const assignments = [];
   const valueListeners = new Map();
   const alerts = [];
   const errors = [];
@@ -52,7 +54,7 @@ function runPage(url, existing = [], options = {}) {
   }
 
   const context = vm.createContext({
-    location: new URL(url),
+    location: Object.assign(new URL(url), { assign: destination => assignments.push(destination) }),
     document: {
       hidden,
       body: root,
@@ -115,7 +117,7 @@ function runPage(url, existing = [], options = {}) {
   });
   context.window.top = context.window.self = context.window;
   vm.runInContext(withFixture(android ? androidScript : script), context);
-  return { ...context.testApi, nodes, session, db, opened, closed, tabs, events, alerts, errors,
+  return { ...context.testApi, nodes, session, db, opened, closed, tabs, events, assignments, alerts, errors,
     listeners, windowListeners, scheduled, metrics, document: context.document };
 }
 
@@ -132,7 +134,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.13$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.14$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -390,7 +392,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.13/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.14/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -419,7 +421,7 @@ test('Android resumes the owned foreground tab and stops early when the browser 
   assert.match(unsupported.alerts[0], /跨页运行锁/);
 });
 
-test('bringing the Android launcher forward processes a missed account switch and closes in order', () => {
+test('Android can finish switching an account queued by an older version from the launcher', () => {
   const page = runPage(arkUrl, [], { android: true, deferClose: true });
   const run = page.newRun(0, '', true);
   page.queueAccountTab(run, firstAccount);
@@ -436,6 +438,71 @@ test('bringing the Android launcher forward processes a missed account switch an
   page.tabs[0].completeClose();
   assert.equal(new URL(page.opened[1]).searchParams.get('accountId'), secondAccount);
   assert.equal(page.events.at(-2), 'closed:' + firstUrl);
+});
+
+test('Android switches the account in its own working tab while the launcher is in the background', async () => {
+  const launcher = runPage(arkUrl, [], { android: true, deferClose: true });
+  const initial = launcher.newRun(0, '', true);
+  launcher.queueAccountTab(initial, firstAccount);
+  launcher.saveRun(initial);
+  launcher.document.hidden = true;
+  const qcUrl = account => 'https://qianchuan.jinritemai.com/overall-prom?aavid=' + account;
+  const worker = runPage(qcUrl(firstAccount), [], { android: true, values: launcher.db });
+  const run = worker.loadRun();
+  const originalTicket = run.closeTabTicket;
+  run.tab = worker.TAB;
+  run.idx = run.steps.findIndex(step => step.accountId === firstAccount && step.kind === 'finish');
+  worker.saveRun(run);
+  const from = androidScript.indexOf('  let looping = false;');
+  const to = androidScript.indexOf('  function claimRunIfMine()', from);
+  const loop = vm.runInNewContext(androidScript.slice(from, to) + 'mainLoop;', {
+    QC: 'fixture', location: { origin: 'fixture' }, TAB: worker.TAB, document: worker.document, currentExecution: null,
+    loadRun: worker.loadRun, saveRun: worker.saveRun, checkStop: worker.loadRun,
+    runLog() {}, render() {}, setInterval() {}, clearInterval() {},
+    async waitPageSettled() {}, async standalonePreflight() { return true; },
+    navigateAndroidAccount: worker.navigateAndroidAccount,
+    STEPS: { finish: async () => ({ note: 'finished account' }) },
+  });
+  await loop(false, true);
+  const pending = worker.loadRun();
+  assert.equal(pending.steps[pending.idx - 1].status, 'done');
+  assert.equal(pending.steps[pending.idx].kind, 'enter');
+  assert.equal(pending.steps[pending.idx].accountId, secondAccount);
+  assert.equal(pending.closeTabTicket, originalTicket);
+  assert.equal(pending.tabTransfer, undefined);
+  const destination = new URL(worker.assignments[0]);
+  assert.equal(destination.origin, 'https://agent.oceanengine.com');
+  assert.equal(destination.pathname, '/agent/redirect/eshop');
+  assert.equal(destination.searchParams.get('accountId'), secondAccount);
+  assert.equal(destination.searchParams.get('qcOrchTab'), pending.androidAccountNavigation.ticket);
+  assert.equal(launcher.opened.length, 1);
+  assert.equal(launcher.closed.length, 0);
+
+  const unrelated = runPage(qcUrl(secondAccount), [], { android: true, values: launcher.db });
+  assert.equal(unrelated.scheduled.length, 0);
+  const arrived = runPage(qcUrl(secondAccount), [], { android: true, values: launcher.db, sessionValues: worker.session });
+  assert.deepEqual(arrived.scheduled, [1500]);
+  assert.equal(arrived.belongsToHandoff(arrived.loadRun()), true);
+});
+
+test('Android can fall back to opening the next account from the launcher if navigation times out', () => {
+  const launcher = runPage(arkUrl, [], { android: true });
+  const run = launcher.newRun(0, '', true);
+  launcher.queueAccountTab(run, firstAccount);
+  launcher.saveRun(run);
+  const pending = launcher.loadRun();
+  const originalTicket = pending.closeTabTicket;
+  pending.idx = pending.steps.findIndex(step => step.accountId === secondAccount);
+  pending.accountId = secondAccount;
+  pending.androidAccountNavigation = { owner: 'former-worker-tab', ticket: 'navigation-ticket' };
+  pending.claimUntil = Date.now() - 1;
+  launcher.saveRun(pending);
+  const paused = launcher.loadRun();
+  assert.equal(paused.status, 'error');
+  assert.equal(paused.androidAccountNavigation, undefined);
+  assert.equal(paused.tabTransfer.accountId, secondAccount);
+  assert.equal(paused.tabTransfer.previousTicket, originalTicket);
+  assert.equal(launcher.opened.length, 1);
 });
 
 test('Android bundles the same three helpers and rejects their write commands in dry runs', async () => {

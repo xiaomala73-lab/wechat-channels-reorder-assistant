@@ -6,9 +6,9 @@
 
 **Windows 正式版安装入口** · [千川总控 v0.2.17（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**Android 安装入口** · [千川总控 v0.2.13（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+**Android 安装入口** · [千川总控 v0.2.14（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
-安卓 Firefox 安装 [Tampermonkey 扩展](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)，再打开安卓版安装地址。方舟和千川使用「桌面版网站」。登录后从方舟先跑演练，运行时保持浏览器前台并保留启动页。切户卡住时，切回启动页等待下一户。 [Firefox 桌面版网站说明](https://support.mozilla.org/en-US/kb/how-do-i-change-desktop-view-firefox-android)
+安卓 Firefox 安装 [Tampermonkey 扩展](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)，再打开安卓版安装地址。方舟和千川使用「桌面版网站」。登录后从方舟先跑演练，运行时保持浏览器前台并保留启动页。安卓 v0.2.14 每户完成后，由当前工作标签页经方舟直接进入下一户，原运行进度随之保留。方舟跳转失败或超时时，可回启动页点「继续打开账户」。 [Firefox 桌面版网站说明](https://support.mozilla.org/en-US/kb/how-do-i-change-desktop-view-firefox-android)
 
 安卓 v0.2.13 使用安卓素材表和分页识别。直播一键调速和素材追投提交后直接进入下一步。追投只跳过提交后的调控任务列表核查。已收到每组提交成功提示、仅卡在旧版核查的断点可直接继续。
 

@@ -123,7 +123,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.15$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.16$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -1002,7 +1002,7 @@ test('a standalone speed scheduler keeps its original tab when the total continu
   assert.deepEqual(page.closed, page.opened);
 });
 
-test('formal first-round submission skips an active speed task from yesterday before creating anything', async () => {
+test('a first round outside the Windows orchestrator retains the prior task list check', async () => {
   const start = script.indexOf('function isActiveSpeedTask(');
   const end = script.indexOf('async function refreshBeforeNextRound(', start);
   assert.ok(start >= 0 && end > start);
@@ -1027,6 +1027,29 @@ test('formal first-round submission skips an active speed task from yesterday be
   assert.equal(run.status, 'complete');
   assert.equal(run.confirmed[0].id, 'e1');
   assert.match(run.reason, /跳过调速首轮/);
+});
+
+test('Windows formal speed opens setup directly and skips a locally recorded submission', async () => {
+  const start = script.indexOf('async function submitOnce(directFirst = false)');
+  const end = script.indexOf('async function refreshBeforeNextRound(', start);
+  const run = { status: 'scheduled', firstOnly: true, orchestrationId: 'run:1', day: 'today',
+    confirmed: [], budgetCents: 20000, capCents: 160000 };
+  const events = [];
+  let priorSubmission = false;
+  const submit = vm.runInNewContext(script.slice(start, end) + 'submitOnce;', {
+    state: { run }, localDay: () => 'today', assertIdentity() {}, phase() {},
+    findActiveSpeedTask: () => assert.fail('must skip active-list inspection'),
+    scanToday: () => assert.fail('must skip budget-list inspection'),
+    firstSubmitKey: () => 'first', GM_getValue: () => priorSubmission,
+    taskName: () => 'original', openCreateModal: () => { events.push('opened'); throw new Error('modal fixture'); },
+    stopRun: (reason, status) => Object.assign(run, { reason, status }),
+  });
+  await assert.rejects(submit(true), /modal fixture/);
+  priorSubmission = true;
+  await submit(true);
+  assert.deepEqual(events, ['opened']);
+  assert.equal(run.skippedPriorSubmission, true);
+  assert.equal(run.status, 'complete');
 });
 
 test('a matching active speed task in dry run is marked skipped and the next step runs', async () => {
@@ -1085,14 +1108,14 @@ test('a saved preflight failure can continue from step one without retrying an a
     readPeerActivity: null,
     helperCall: async (_helper, cmd) => {
       calls.push(cmd);
-      return cmd === 'inspectActive' ? { result: { taskId: '' } } : { status: state };
+      return { status: state };
     },
     speedResult: async () => ({ note: 'verified' }),
   };
   const speed = vm.runInNewContext(script.slice(from, to) + '\nSTEPS.speed;', context);
   assert.match((await speed(step)).note, /verified/);
   assert.deepEqual(checkpoints, ['']);
-  assert.deepEqual(calls, ['plan-list', 'lock', 'inspectActive', 'startFirst']);
+  assert.deepEqual(calls, ['plan-list', 'lock', 'startFirst']);
   record.retryablePreflight = false;
   calls.length = 0;
   checkpoints.length = 0;
@@ -1262,20 +1285,20 @@ test('manual continuation rechecks only the exact stored first-round task and ke
   assert.equal(reads, 3);
 });
 
-test('a formal speed step skips both active tasks and pre-submit conflicts without trying a new round', async () => {
+test('a formal speed step skips known local rounds and same-plan conflicts without scanning the task list', async () => {
   const from = script.indexOf('  const STEPS = {');
   const to = script.indexOf('  async function openChasePage(', from);
   assert.ok(from >= 0 && to > from);
   const commands = [], checkpoints = [];
-  let existing = { taskId: 'fixture-task' };
+  let localRun;
   let submitError = '调速助手返回：启动失败：该计划今天已有其他标签页的运行或待核对轮次';
-  const target = { accountId: 'fixture-account', planId: 'fixture-plan' };
+  const target = { accountId: 'fixture-account', planId: 'fixture-plan', orchestrationId: 'current' };
   const step = { ...target, sub: '' };
   const speed = vm.runInNewContext(script.slice(from, to) + '\nSTEPS.speed;', {
     operationContext: () => target,
     ensureLiveList: async () => {},
     clearPopups: async () => {},
-    waitHelper: async () => ({}),
+    waitHelper: async () => ({ run: localRun }),
     closeHelper: async () => {},
     isDry: () => false,
     readPeerActivity: null,
@@ -1283,24 +1306,19 @@ test('a formal speed step skips both active tasks and pre-submit conflicts witho
     patchStep: change => { checkpoints.push(change.sub); },
     helperCall: async (_name, cmd) => {
       commands.push(cmd);
-      if (cmd === 'inspectActive') return { result: existing };
+      if (cmd === 'inspectActive') assert.fail('formal start should not check the task list');
       if (cmd === 'startFirst') throw new Error(submitError);
       return {};
     },
   });
+  localRun = { ...target, status: 'scheduled', orchestrationId: 'original' };
   assert.equal((await speed(step)).skipped, true);
-  assert.deepEqual(commands, ['lock', 'inspectActive']);
-
-  commands.length = 0;
-  existing = { conflict: '其他标签页已有该计划的调速轮次' };
-  assert.equal((await speed(step)).skipped, true);
-  assert.deepEqual(commands, ['lock', 'inspectActive']);
+  assert.deepEqual(commands, []);
   assert.deepEqual(checkpoints, []);
 
-  commands.length = 0;
-  existing = { taskId: '' };
+  localRun = null;
   assert.equal((await speed(step)).skipped, true);
-  assert.deepEqual(commands, ['lock', 'inspectActive', 'startFirst']);
+  assert.deepEqual(commands, ['lock', 'startFirst']);
   assert.deepEqual(checkpoints, ['']);
   submitError = '调速首轮提交结果尚未核对';
   await assert.rejects(speed(step), /首轮提交结果尚未核对/);
@@ -1378,40 +1396,44 @@ test('chase verification selects the platform task label for live and product pl
   }
 });
 
-test('chase recheck recognizes an ended original task with previously acknowledged submission', async () => {
-  const from = script.indexOf('async function includeEndedChaseTasks()');
+test('chase reads visible original tasks before clearing status to find ended originals', async () => {
+  const from = script.indexOf('async function clearChaseStatusFilter()');
   const to = script.indexOf('function validateConfig(', from);
   const group = { name: 'original', taskId: 'original-id', count: 3, budget: 200, hours: 2, status: 'mismatch' };
   const state = { config: { planKind: 'product' }, currentRun: { orchestrationId: 'run:5', groups: [group] } };
   const row = { ...group, state: '调控中', taskId: 'different-id' };
   const input = { value: '调控中' };
-  const filter = { label: '投放状态：', querySelector: () => input };
-  const all = { label: '全部' };
+  const clear = { label: '清除' };
+  const filter = { label: '投放状态：', querySelector: () => input, querySelectorAll: () => [clear] };
   const clicks = [];
-  let expanded = false;
   const verify = vm.runInNewContext(script.slice(from, to) + 'verifyTasks;', {
-    state, openTaskCenter: async () => {}, taskRows: () => [row],
+    state, openTaskCenter: async () => {},
+    taskRows: () => row.state === '调控中' || !input.value ? [row] : [{ ...row, name: 'different-task' }],
     waitFor: predicate => { const result = predicate(); assert.ok(result); return result; },
     context: () => ({ drawer: { querySelectorAll: selector => selector.endsWith('oc-filter-select-filter') ? [filter] : [] } }),
-    document: { querySelectorAll: () => expanded ? [all] : [] },
     visible: () => true, exactText: el => el.label, unique: list => list[0], listIsLoading: () => false,
     safeClick: async el => {
+      assert.equal(el, clear);
       clicks.push(el);
-      if (el === input) expanded = true;
-      else if (el === all) { input.value = '全部'; expanded = false; }
-      else assert.fail('unexpected click');
+      input.value = '';
     },
     saveJournal() {}, addLog() {},
   });
   const original = new Map([[group.name, group.taskId]]);
+  const otherTaskID = row.taskId;
+  row.taskId = group.taskId;
+  assert.equal(await verify(false, original), true);
+  assert.deepEqual(clicks, []);
+  row.taskId = otherTaskID;
   assert.equal(await verify(false, original), false);
-  assert.deepEqual(clicks, [input, all]);
+  assert.deepEqual(clicks, []);
   assert.equal(group.taskId, 'original-id');
   row.taskId = group.taskId;
   row.count = 0;
   assert.equal(await verify(false, original), false);
   row.state = '调控结束';
   assert.equal(await verify(false, original), false);
+  assert.deepEqual(clicks, [clear]);
   group.uiSuccess = true;
   row.state = '调控结束 手动结束';
   assert.equal(await verify(false, original), false);

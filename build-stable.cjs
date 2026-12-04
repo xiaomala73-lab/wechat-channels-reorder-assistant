@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.15';
+const windowsVersion = '0.2.16';
 const androidVersion = '0.2.11';
 const additionalAccounts = [
   {
@@ -712,28 +712,25 @@ function productChaseZeroVideoTasks(run) {
   return mismatches.map(group => `任务 ${group.taskId} 显示 0 条视频，原提交 ${group.count} 条`);
 }
 
-async function includeEndedChaseTasks() {
+async function clearChaseStatusFilter() {
   const drawer = context('uni_task_center').drawer;
   const filters = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-filter-select-filter'))
     .filter(el => visible(el) && /^(?:投放状态|调控状态)\s*[：:]/.test(exactText(el)));
-  if (!filters.length) return;
+  if (!filters.length) return false;
   const filter = unique(filters, '追投任务状态筛选');
   const input = filter.querySelector('input[readonly]');
   const status = () => (input?.value || exactText(filter).split(/[：:]/)[1] || '').trim();
   const all = /^(?:全部(?:状态)?|所有状态|不限)$/;
-  if (all.test(status()) || !status()) return;
-  const trigger = input || filter.querySelector('button,[role="combobox"]') || filter;
-  const allOptions = () => [...document.querySelectorAll(
-    'li.main-vmok-plugin-cascader-panel__selection-item,.main-vmok-plugin-select-dropdown__item,[role="option"]'
-  )].filter(el => visible(el) && all.test(exactText(el)));
-  if (allOptions().length) throw new Error('请先关闭其他筛选菜单，再核对追投任务');
-  await safeClick(trigger, '打开追投任务状态筛选', true);
-  const option = await waitFor(() => {
-    const options = allOptions();
-    return options.length ? unique(options, '全部追投任务状态') : null;
-  }, '追投任务全部状态选项', 5000);
-  await safeClick(option, '显示全部追投任务状态', true);
-  await waitFor(() => (all.test(status()) || !status()) && !listIsLoading(drawer, visible), '全部追投任务状态加载', 10000);
+  if (all.test(status()) || !status()) return false;
+  const clear = [...filter.querySelectorAll('.main-vmok-plugin-input__clear,.main-vmok-plugin-input__clear--show')]
+    .filter(visible);
+  if (!clear.length) {
+    addLog('当前任务列表缺少原任务，未找到投放状态筛选的清除按钮');
+    return false;
+  }
+  await safeClick(unique(clear, '追投任务状态清除按钮'), '清除追投任务投放状态筛选', true);
+  await waitFor(() => (all.test(status()) || !status()) && !listIsLoading(drawer, visible), '追投任务历史列表加载', 10000);
+  return true;
 }
 
 function chaseTaskMatches(group, row, planKind) {
@@ -747,12 +744,44 @@ function chaseTaskMatches(group, row, planKind) {
 function adaptWindowsChaseHelper(text) {
   const helperSource = fn => fn.toString().split('\n').map(line => '  ' + line).join('\n');
   text = replaceOnce(text, '  function autoRunSummary(r) {', helperSource(productChaseZeroVideoTasks) + '\n\n  function autoRunSummary(r) {');
-  text = replaceOnce(text, '  async function verifyTasks(waitForRecent) {',
-    [includeEndedChaseTasks, chaseTaskMatches].map(helperSource).join('\n\n') +
-    '\n\n  async function verifyTasks(waitForRecent, taskIds) {');
-  text = replaceOnce(text, '    await openTaskCenter();\n    await waitFor(function () { return taskRows().length > 0; }',
-    '    await openTaskCenter();\n    if (state.currentRun.orchestrationId) await includeEndedChaseTasks();\n' +
-    '    await waitFor(function () { return taskRows().length > 0; }');
+  text = replaceOnce(text, "  async function verifyTasks(waitForRecent) {\n    await openTaskCenter();\n" +
+    "    await waitFor(function () { return taskRows().length > 0; }, '素材追投任务数据', 10000);",
+    [clearChaseStatusFilter, chaseTaskMatches].map(helperSource).join('\n\n') +
+    '\n\n  async function scanChaseTasks(expected, waitForRecent) {\n' +
+    '    const hits = Object.create(null);\n' +
+    '    for (const group of expected) hits[group.name] = [];\n' +
+    '    try {\n' +
+    '      await waitFor(() => {\n' +
+    "        const { drawer } = context('uni_task_center');\n" +
+    "        return !listIsLoading(drawer, visible) && taskRows().some(row => row.taskId);\n" +
+    "      }, '素材追投任务数据', 10000);\n" +
+    '    } catch (error) {\n' +
+    "      if (error.message !== '等待超时：素材追投任务数据') throw error;\n" +
+    '      return { hits, incompleteScan: false };\n' +
+    '    }');
+  text = replaceRange(text, '    var expected = state.currentRun.groups;\n    if (waitForRecent) {',
+    '    var page = 0;\n    var canContinue = true;',
+    '    if (waitForRecent) {\n' +
+    '      try {\n' +
+    '        await waitFor(() => taskRows().some(row => row.taskId && Object.hasOwn(hits, row.name)),\n' +
+    "          '新追投任务进入调控列表', 20000);\n" +
+    '      } catch (error) {\n' +
+    "        if (error.message !== '等待超时：新追投任务进入调控列表') throw error;\n" +
+    '      }\n' +
+    '    }\n');
+  text = replaceOnce(text, '    var incompleteScan = !canContinue;\n    expected.forEach(function (g) {',
+    '    return { hits, incompleteScan: !canContinue };\n' +
+    '  }\n\n' +
+    '  async function verifyTasks(waitForRecent, taskIds) {\n' +
+    '    await openTaskCenter();\n' +
+    '    const expected = state.currentRun.groups;\n' +
+    '    let scan = await scanChaseTasks(expected, waitForRecent);\n' +
+    '    if (state.currentRun.orchestrationId && !scan.incompleteScan &&\n' +
+    '        expected.some(g => !scan.hits[g.name].length) && await clearChaseStatusFilter()) {\n' +
+    '      scan = await scanChaseTasks(expected, false);\n' +
+    '    }\n' +
+    '    const { hits, incompleteScan } = scan;\n' +
+    '    expected.forEach(function (g) {');
   text = replaceOnce(text, '      groups: (r.groups || []).length,',
     '      zeroVideoTasks: productChaseZeroVideoTasks(r),\n      groups: (r.groups || []).length,');
   text = replaceOnce(text, "        g.status = !!row.taskId && row.count === g.count && row.budget === g.budget &&\n" +
@@ -870,6 +899,19 @@ function adaptWindowsSpeed(text) {
   text = replaceOnce(text, "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);",
     "    await clearSpeedTaskSearch(drawer);\n" +
     "    await wait(() => { try { taskTable(drawer); return true; } catch (_) { return false; } }, '一键调速任务表', 20000);");
+  text = replaceOnce(text, '    if (run.firstOnly) {\n      let existing;',
+    '    const orchestratedFirst = run.firstOnly && !!run.orchestrationId;\n' +
+    '    if (run.firstOnly && !orchestratedFirst) {\n      let existing;');
+  text = replaceOnce(text, '    const firstKey = firstSubmitKey(run);\n    if (directFirst && !GM_getValue(firstKey, false)) {',
+    '    const firstKey = firstSubmitKey(run);\n' +
+    '    if (orchestratedFirst && (!directFirst || GM_getValue(firstKey, false))) {\n' +
+    '      run.skippedPriorSubmission = true;\n' +
+    "      stopRun('本助手今天已有该计划的提交记录，跳过调速首轮', 'complete');\n" +
+    '      return;\n' +
+    '    }\n' +
+    '    if (directFirst && !GM_getValue(firstKey, false)) {');
+  text = replaceOnce(text, "'今日已有本助手提交记录，先核对再启动');",
+    "(firstOnly && orchestrationId ? '今日已有本助手提交记录，检查本地记录后跳过首轮' : '今日已有本助手提交记录，先核对再启动'));");
   text = replaceOnce(text, '    const hit = scan ? pendingHit(run, scan) : null;\n    if (!hit && canRefresh) {',
     '    const hit = scan ? pendingHit(run, scan) : null;\n' +
     '    delete run.activeDuringVerify;\n' +
@@ -891,19 +933,26 @@ function adaptWindowsSpeed(text) {
     "    return !!item.id && /^调控中(?:\\s|$)/.test(item.state) && item.mode === '一键起量' && item.goal === '直播间购买';\n" +
     '  }\n\n  async function findActiveSpeedTask() {');
   text = replaceOnce(text, '      retryablePreflight: canRetrySpeedPreflight(r),',
-    '      activeDuringVerify: r.activeDuringVerify, retryablePreflight: canRetrySpeedPreflight(r),');
+    '      activeDuringVerify: r.activeDuringVerify, skippedPriorSubmission: !!r.skippedPriorSubmission,\n' +
+    '      retryablePreflight: canRetrySpeedPreflight(r),');
   return replaceOnce(text, "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');",
     "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对' +\n" +
     "      (hit.state ? '，平台显示：' + hit.state : ''), 'complete');");
 }
 
 function adaptWindowsSpeedRecovery(text) {
+  text = replaceOnce(text, "      const existing = await checkExisting();\n      if (existing) return existing;\n      if (isDry()) {",
+    "      if (isDry()) {\n        const existing = await checkExisting();\n        if (existing) return existing;");
+  text = replaceOnce(text, "        const appeared = await checkExisting();\n        if (appeared) return appeared;\n" +
+    "        throw new Error('独立调速助手正在提交或核对，暂未查到在投任务，保留本步');",
+    "        throw new Error('当前账户的独立调速助手正在提交或核对，保留本步');");
   text = replaceOnce(text, "        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {",
     '        if (recovered.run?.activeDuringVerify?.length) return await speedResult(recovered, target);\n' +
     "        if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {");
   return replaceOnce(text, '    const r = st?.run;\n    if (matchingTarget(r, target) && r.firstOnly',
     '    const r = st?.run;\n' +
-    "    if (matchingTarget(r, target) && r.firstOnly && r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) {\n" +
+    "    if (matchingTarget(r, target) && r.firstOnly && ((r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) ||\n" +
+    "        (r.status === 'complete' && !r.pending && r.skippedPriorSubmission))) {\n" +
     "      await closeHelper('speed');\n      return { skipped: true, note: r.reason };\n" +
     '    }\n' +
     '    if (matchingTarget(r, target) && r.firstOnly');

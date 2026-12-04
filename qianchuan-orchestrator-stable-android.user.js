@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.11
+// @version      0.2.12
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.11';
+  const VERSION = '0.2.12';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -1487,6 +1487,7 @@
       }
       async function verifyFirstSpeedPending(run) {
         assertLease();
+        if (run.pending?.skipListCheck) throw new Error('提交时未能确认弹窗关闭，保留原提交记录，可跳过本步继续');
         if (localDay() !== run.day) throw new Error('核对期间已跨日，保留原首轮待核对记录');
         phase('按原任务名称只读核对调速首轮，不重复提交');
         if (run.status === 'submitting' && !run.verificationRefresh) {
@@ -1502,6 +1503,17 @@
         }
         assertLease();
         const hit = scan ? pendingHit(run, scan) : null;
+        delete run.activeDuringVerify;
+        if (!hit && scan && run.orchestrationId) {
+          const active = scan.items.filter(isActiveSpeedTask);
+          if (active.length) {
+            assertIdentity();
+            run.activeDuringVerify = active.map(item => item.id);
+            stopRun('同计划已有在投一键调速任务 ' + run.activeDuringVerify.join('、') +
+              '，跳过调速首轮，保留原提交待核对记录', 'needs_review');
+            return;
+          }
+        }
         if (!hit) {
           throw new Error('未核对到原首轮任务「' + run.pending.name + '」（预算 ' + yuan(run.pending.budgetCents) +
             ' 元，时长 ' + run.hours + ' 小时）' + (loadingIssue ? '，' + loadingIssue : '') + '，保留待核对记录');
@@ -1603,11 +1615,14 @@
           item?.accountId === run.accountId && item.planId === run.planId && runDay(item) === run.day &&
           (item.pending || item.confirmed?.length > 0));
       }
+      function isActiveSpeedTask(item) {
+        return !!item.id && /^调控中(?:\s|$)/.test(item.state) && item.mode === '一键起量' && item.goal === '直播间购买';
+      }
+
       async function findActiveSpeedTask() {
         for (const [day, label] of [[localDay(), '今天'], [localDay(new Date(Date.now() - 86400000)), '昨天']]) {
           const scan = await scanToday(day, label);
-          const active = scan.items.find(item => /^调控中(?:\s|$)/.test(item.state) &&
-            item.mode === '一键起量' && item.goal === '直播间购买');
+          const active = scan.items.find(isActiveSpeedTask);
           if (active) return active;
         }
         return null;
@@ -1629,7 +1644,8 @@
         if (!run || run.status !== 'scheduled') throw new Error('轮次状态不允许提交');
         if (localDay() !== run.day) { stopRun('已跨到新的一天', 'complete'); return; }
         assertIdentity();
-        if (run.firstOnly) {
+        const orchestratedFirst = run.firstOnly && !!run.orchestrationId;
+        if (run.firstOnly && !orchestratedFirst) {
           let existing;
           try { existing = await findActiveSpeedTask(); }
           catch (error) { run.preflightFailed = true; throw error; }
@@ -1640,6 +1656,11 @@
           }
         }
         const firstKey = firstSubmitKey(run);
+        if (orchestratedFirst && (!directFirst || GM_getValue(firstKey, false))) {
+          run.skippedPriorSubmission = true;
+          stopRun('本助手今天已有该计划的提交记录，跳过调速首轮', 'complete');
+          return;
+        }
         if (directFirst && !GM_getValue(firstKey, false)) {
           if (run.budgetCents > run.capCents) throw new Error('首轮预算超过该计划当日上限');
           phase('今日首次启动，直接创建首轮一键调速');
@@ -1686,11 +1707,19 @@
         GM_setValue(firstKey, true);
         if (directFirst) run.lastTodayCents = run.budgetCents;
         run.pending = { name, budgetCents: run.budgetCents, clickedAt: Date.now(), hiddenAtSubmit: document.hidden };
+        if (orchestratedFirst) run.pending.skipListCheck = true;
         run.status = 'submitting';
         saveRun();
         log('提交前锁定任务 ' + name + '；预算 ' + yuan(run.budgetCents) + ' 元，时长 ' + run.hours + ' 小时；页面' + (document.hidden ? '位于后台' : '位于前台'));
         await click(submit, '提交一键起量任务');
         await waitSubmittedModal(modal);
+        if (orchestratedFirst) {
+          assertLease();
+          run.submittedWithoutReview = { name: run.pending.name, dialogClosedAt: Date.now() };
+          run.pending = null;
+          stopRun('一键调速已提交，弹窗已关闭，继续下一步', 'complete');
+          return;
+        }
         await verifyPending();
       }
       async function refreshBeforeNextRound(run) {
@@ -1788,7 +1817,7 @@
           saveRun();
           const previousOwnerRun = other?.owner ? GM_getValue('qc-live-speed-scheduler-run-v2-' + other.owner, null) : null;
           const directFirst = !hasSubmittedToday(run, [saved, previousOwnerRun]);
-          log(directFirst ? '今日首次启动，按设定金额和时长创建首轮' : '今日已有本助手提交记录，先核对再启动');
+          log(directFirst ? '今日首次启动，按设定金额和时长创建首轮' : (firstOnly && orchestrationId ? '今日已有本助手提交记录，检查本地记录后跳过首轮' : '今日已有本助手提交记录，先核对再启动'));
           await cycle(true, directFirst);
         } catch (error) { phase('启动失败：' + error.message); }
       }
@@ -2167,6 +2196,8 @@
         return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
           planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
           confirmed: (r.confirmed || []).length, existingTaskId: r.confirmed?.find(item => item.source === 'existing')?.id || '',
+          activeDuringVerify: r.activeDuringVerify, skippedPriorSubmission: !!r.skippedPriorSubmission,
+          submittedWithoutReview: !!r.submittedWithoutReview,
           retryablePreflight: canRetrySpeedPreflight(r), orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
           reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
       }
@@ -5321,9 +5352,47 @@
         });
       }
 
-      async function verifyTasks(waitForRecent) {
-        await openTaskCenter();
-        await waitFor(function () { return taskRows().length > 0; }, '素材追投任务数据', 10000);
+      async function clearChaseStatusFilter() {
+        const drawer = context('uni_task_center').drawer;
+        const filters = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-filter-select-filter'))
+          .filter(el => visible(el) && /^(?:投放状态|调控状态)\s*[：:]/.test(exactText(el)));
+        if (!filters.length) return false;
+        const filter = unique(filters, '追投任务状态筛选');
+        const input = filter.querySelector('input[readonly]');
+        const status = () => (input?.value || exactText(filter).split(/[：:]/)[1] || '').trim();
+        const all = /^(?:全部(?:状态)?|所有状态|不限)$/;
+        if (all.test(status()) || !status()) return false;
+        const clear = [...filter.querySelectorAll('.main-vmok-plugin-input__clear,.main-vmok-plugin-input__clear--show')]
+          .filter(visible);
+        if (!clear.length) {
+          addLog('当前任务列表缺少原任务，未找到投放状态筛选的清除按钮');
+          return false;
+        }
+        await safeClick(unique(clear, '追投任务状态清除按钮'), '清除追投任务投放状态筛选', true);
+        await waitFor(() => (all.test(status()) || !status()) && !listIsLoading(drawer, visible), '追投任务历史列表加载', 10000);
+        return true;
+      }
+
+      function chaseTaskMatches(group, row, planKind) {
+        if (!row.taskId || row.budget !== group.budget || (planKind !== 'live' && row.hours !== group.hours)) return false;
+        if (row.state.startsWith('调控中')) return row.count === group.count;
+        if (!/^(?:调控结束|追投结束|已结束|已完成)(?:\s|$)/.test(row.state) ||
+            /失败|拒绝|取消|终止|手动|人工|余额不足/.test(row.state)) return false;
+        return row.count === group.count || (group.uiSuccess === true && group.count > 0 && row.count === 0);
+      }
+
+      async function scanChaseTasks(expected, waitForRecent) {
+        const hits = Object.create(null);
+        for (const group of expected) hits[group.name] = [];
+        try {
+          await waitFor(() => {
+            const { drawer } = context('uni_task_center');
+            return !listIsLoading(drawer, visible) && taskRows().some(row => row.taskId);
+          }, '素材追投任务数据', 10000);
+        } catch (error) {
+          if (error.message !== '等待超时：素材追投任务数据') throw error;
+          return { hits, incompleteScan: false };
+        }
         var firstFooters = Array.from(context('uni_task_center').drawer.querySelectorAll('.main-vmok-plugin-oc-pagination-wrapper')).filter(visible);
         if (firstFooters.length > 1) throw new Error('任务分页栏出现多个，无法安全核查');
         if (firstFooters.length === 1) {
@@ -5342,17 +5411,14 @@
             }, '任务列表回到第1页', 8000);
           }
         }
-        var expected = state.currentRun.groups;
         if (waitForRecent) {
-          await waitFor(function () {
-            var listed = taskRows();
-            return expected.some(function (g) {
-              return listed.some(function (row) { return row.name === g.name; });
-            });
-          }, '新追投任务进入调控列表', 20000);
+          try {
+            await waitFor(() => taskRows().some(row => row.taskId && Object.hasOwn(hits, row.name)),
+              '新追投任务进入调控列表', 20000);
+          } catch (error) {
+            if (error.message !== '等待超时：新追投任务进入调控列表') throw error;
+          }
         }
-        var hits = {};
-        expected.forEach(function (g) { hits[g.name] = []; });
         var page = 0;
         var canContinue = true;
         while (page < 20 && canContinue) {
@@ -5376,19 +5442,32 @@
           }, '任务列表翻页', 8000);
           if (page === 20) canContinue = false;
         }
-        var incompleteScan = !canContinue;
+        return { hits, incompleteScan: !canContinue };
+      }
+
+      async function verifyTasks(waitForRecent, taskIds) {
+        await openTaskCenter();
+        const expected = state.currentRun.groups;
+        let scan = await scanChaseTasks(expected, waitForRecent);
+        if (state.currentRun.orchestrationId && !scan.incompleteScan &&
+            expected.some(g => !scan.hits[g.name].length) && await clearChaseStatusFilter()) {
+          scan = await scanChaseTasks(expected, false);
+        }
+        const { hits, incompleteScan } = scan;
         expected.forEach(function (g) {
           var found = hits[g.name] || [];
+          if (taskIds?.has(g.name) && (found.length !== 1 || found[0].taskId !== taskIds.get(g.name))) {
+            g.status = 'original_task_not_matched';
+            g.actual = null;
+            return;
+          }
           if (found.length !== 1) {
             g.status = found.length > 1 ? 'possible_duplicate' : 'not_found';
             g.taskId = found[0] ? found[0].taskId : '';
           } else {
             var row = found[0];
             g.taskId = row.taskId;
-            g.status = !!row.taskId && row.count === g.count && row.budget === g.budget &&
-              (state.config.planKind === 'live' || row.hours === g.hours) &&
-              row.state.startsWith('调控中') ?
-              'verified' : 'mismatch';
+            g.status = chaseTaskMatches(g, row, state.config.planKind) ? 'verified' : 'mismatch';
             g.actual = { count: row.count, budget: row.budget, hours: row.hours, state: row.state };
           }
         });
@@ -5732,7 +5811,10 @@
           state.currentRun = run;
           setPhase('只重新核查调控任务，不提交素材');
           run.verifyIncomplete = false;
-          var allGood = await verifyTasks(false);
+          const taskIds = target ? new Map(run.groups.filter(g => target.verifyOriginalTaskIds ||
+            (g.taskId && ['mismatch', 'verified', 'original_task_not_matched'].includes(g.status)))
+            .map(g => [g.name, g.taskId])) : undefined;
+          var allGood = await verifyTasks(false, taskIds);
           if (!run.verifyIncomplete) {
             run.groups.forEach(group => {
               if (group.status === 'verified' && !group.uiSuccess) {
@@ -5746,7 +5828,11 @@
           saveJournal();
           state.report = makeReport(run);
           setPhase(allGood ? '核查完成；未新增追投任务' : '核查未通过；未新增追投任务');
-          if (target && !allGood) throw new Error('原追投任务的名称、素材数、预算或状态仍未全部匹配');
+          if (target && !allGood) {
+            const zero = productChaseZeroVideoTasks(run);
+            throw new Error(zero.length ? zero.join('，') + '，仍待平台同步，请从断点继续核查' :
+              '原追投任务的 ID、名称、素材数、预算、时长或状态仍未全部匹配');
+          }
           return autoRunSummary(run);
         } catch (error) {
           if (state.currentRun) state.report = makeReport(state.currentRun);
@@ -6474,10 +6560,23 @@
         }
       }
 
+      function productChaseZeroVideoTasks(run) {
+        if (run.planKind !== 'product' || run.status !== 'needs_review' || run.manuallyClosed ||
+            run.executionError || run.incomplete || run.verifyIncomplete || run.verifyDeferred) return [];
+        const groups = run.groups || [];
+        if (!groups.every(group => group.uiSuccess && group.taskId)) return [];
+        const mismatches = groups.filter(group => group.status !== 'verified');
+        if (!mismatches.every(group => group.status === 'mismatch' && Number.isInteger(group.count) && group.count > 0 &&
+            group.actual?.count === 0 && group.actual.budget === group.budget && group.actual.hours === group.hours &&
+            group.actual.state?.startsWith('调控中'))) return [];
+        return mismatches.map(group => `任务 ${group.taskId} 显示 0 条视频，原提交 ${group.count} 条`);
+      }
+
       function autoRunSummary(r) {
         return r ? { id: r.id, status: r.status, startedAt: r.startedAt, accountId: r.accountId, planId: r.planId,
           orchestrationId: r.orchestrationId || '', pending: (r.groups || []).some(g => g.status !== 'prepared' && (!g.uiSuccess || ['possible_duplicate', 'mismatch'].includes(g.status))),
           recheckable: r.status === 'needs_review' && !r.manuallyClosed && !r.executionError && !r.incomplete && !!r.groups?.length,
+          zeroVideoTasks: productChaseZeroVideoTasks(r),
           groups: (r.groups || []).length,
           verified: (r.groups || []).filter(function (g) { return g.status === 'verified'; }).length,
           stopReason: r.stopReason || '', manuallyClosed: !!r.manuallyClosed } : null;
@@ -6638,6 +6737,7 @@
           const s = helperStatus('speed');
           return s && !s.busy && s.run?.status !== 'submitting' ? s : null;
         }, '调速助手核对首轮', 15 * 60000);
+        if (recovered.run?.activeDuringVerify?.length) return await speedResult(recovered, target);
         if (matchingTarget(recovered.run, target) && recovered.run.status === 'needs_review' && recovered.run.pending) {
           const result = await helperCall('speed', 'recheckFirst', target, 5 * 60000);
           return await speedResult(result.status, target);
@@ -6668,18 +6768,16 @@
         if (result.taskId) return await skipSpeed('已有在投一键调速任务 ' + result.taskId);
         return null;
       };
-      const existing = await checkExisting();
-      if (existing) return existing;
       if (isDry()) {
+        const existing = await checkExisting();
+        if (existing) return existing;
         const { result } = await helperCall('speed', 'inspect', {}, 10000);
         await closeHelper('speed');
         return { note: '演练：首轮预算 ' + (result.budgetCents / 100) + ' 元，时长 ' + result.hours + ' 小时' };
       }
       const peers = readPeerActivity ? await readPeerActivity(step.accountId) : [];
       if (peers.includes('speed')) {
-        const appeared = await checkExisting();
-        if (appeared) return appeared;
-        throw new Error('独立调速助手正在提交或核对，暂未查到在投任务，保留本步');
+        throw new Error('当前账户的独立调速助手正在提交或核对，保留本步');
       }
       let res;
       try { res = await helperCall('speed', 'startFirst', target, 15 * 60000, { sub: 'started' }); }
@@ -6754,7 +6852,10 @@
         if (!restored?.busy && !restored?.refreshing && !restored?.refreshPending && !restored?.checkpoint &&
             matchingTarget(last, target) && last.recheckable) {
           log('从断点只读核查原追投轮次');
-          const { result } = await helperCall('chase', 'recheckRound', { ...target, runId: last.id }, 5 * 60000);
+          const originalId = step.chaseTaskRefreshRunId;
+          if (originalId && originalId !== last.id) throw new Error('无法定位原追投轮次，请核对断点记录');
+          const { result } = await helperCall('chase', 'recheckRound',
+            { ...target, runId: last.id, verifyOriginalTaskIds: !!originalId }, 5 * 60000);
           if (!matchingTarget(result, target) || result.status !== 'verified' || result.pending) {
             throw new Error('原追投轮次尚未全部核对');
           }
@@ -6798,6 +6899,15 @@
 
   async function speedResult(st, target) {
     const r = st?.run;
+    if (matchingTarget(r, target) && r.firstOnly && r.status === 'complete' && r.submittedWithoutReview && !r.pending && !r.nextAt) {
+      await closeHelper('speed');
+      return { note: r.reason };
+    }
+    if (matchingTarget(r, target) && r.firstOnly && ((r.status === 'needs_review' && r.pending && r.activeDuringVerify?.length) ||
+        (r.status === 'complete' && !r.pending && r.skippedPriorSubmission))) {
+      await closeHelper('speed');
+      return { skipped: true, note: r.reason };
+    }
     if (matchingTarget(r, target) && r.firstOnly && r.status === 'complete' && r.confirmed > 0 && !r.pending && !r.nextAt) {
       await closeHelper('speed');
       return { skipped: !!r.existingTaskId, note: r.reason || '首轮已核对' };
@@ -6823,6 +6933,22 @@
       }
       if (command?.state === 'error') throw new Error('追投助手返回：' + command.error);
       const last = st.lastRun;
+      if (step.chaseTaskRefreshRunId && last?.id !== step.chaseTaskRefreshRunId) {
+        throw new Error('无法定位原追投轮次，请核对断点记录');
+      }
+      if (step.sub === 'started' && !st.checkpoint && matchingTarget(last, target) && last.id &&
+          last.recheckable && last.zeroVideoTasks?.length && !step.chaseTaskRefreshRunId) {
+        step.chaseTaskRefreshRunId = last.id;
+        current.phase = last.zeroVideoTasks.join('，') + '，等待同步后刷新一次并核对原任务';
+        runLog(current, current.phase);
+        saveRun(current);
+        await sleep(8000);
+        checkStop();
+        if (document.hidden) throw new Error('千川标签页在后台，请切回原标签页从断点核对追投任务');
+        location.reload();
+        await sleep(12000);
+        throw new Error('追投核对刷新未完成，请在原千川标签页从断点继续');
+      }
       if (!matchingTarget(last, target) || last.manuallyClosed || last.pending) {
         throw new Error('追投结果需核对：' + (last?.stopReason || st.phase || '没有匹配的运行记录'));
       }
@@ -6831,7 +6957,7 @@
         return { skipped: last.status === 'stopped_without_submit', note: last.status === 'verified' ? '已核查 ' + last.verified + '/' + last.groups + ' 组' :
           '本轮未提交' + (last.stopReason ? '（' + last.stopReason + '）' : '') };
       }
-      if (last.status === 'needs_review' && st.checkpoint?.runId === last.id &&
+      if (!step.chaseTaskRefreshRunId && last.status === 'needs_review' && st.checkpoint?.runId === last.id &&
           (step.resumes || 0) < CHASE_MAX_RESUMES) {
         const resumes = (step.resumes || 0) + 1;
         log('继续同一轮追投，第 ' + resumes + ' 次：' + (last.stopReason || st.phase));

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.18
+// @version      0.2.19
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.18';
+  const VERSION = '0.2.19';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -2693,7 +2693,7 @@
               budget: x.budget, comprehensiveCost: x.comprehensiveCost, spend: x.spend
             }));
             state.preview = { params, targets, page: table.page, size: table.size,
-              roiLabels: table.roiLabels,
+              roiLabels: table.roiLabels, scope: taskScope(table),
               accountId: table.d.accountId, planId: table.d.planId, kind: table.d.kind,
               at: Date.now() };
             state.preview.total = taskTotal(table);
@@ -2708,7 +2708,11 @@
           }
           finally { state.busy = false; render(); }
         }
-        function currentPreview() {
+        function usesProductDeleteSnapshot(p) {
+          return !!p.orchestrationId && p.kind === 'product' && isProductDelete(p.params.action);
+        }
+
+        function currentPreview(orchestrationId) {
           const p = state.preview;
           if (!p || !p.targets.length) throw new Error('请先检查本页，且确认存在符合条件的任务');
           if (Date.now() - p.at > MAX_PREVIEW_AGE) throw new Error('预览已超过 2 分钟，请重新检查');
@@ -2718,6 +2722,10 @@
           if (t.d.accountId !== p.accountId || t.d.planId !== p.planId || t.d.kind !== p.kind ||
               JSON.stringify(t.roiLabels) !== JSON.stringify(p.roiLabels) ||
               t.page !== p.page || t.size !== p.size) throw new Error('计划或页码已变化，请重新检查');
+          if (usesProductDeleteSnapshot({ ...p, orchestrationId })) {
+            if (taskScope(t) !== p.scope) throw new Error('调控筛选已变化，请重新检查');
+            return { p, t };
+          }
           const map = rowsById(t);
           for (const old of p.targets) {
             const fresh = map.get(old.id);
@@ -2742,7 +2750,7 @@
           }, '删除确认弹窗', 8000);
           const yes = one(Array.from(modal.querySelectorAll('button')).filter(b => text(b) === '确定'), '删除确认按钮');
           if (yes.disabled || yes.getAttribute('aria-disabled') === 'true') throw new Error('千川删除确定按钮不可用');
-          beforeSubmit();
+          if (beforeSubmit() === false) return null;
           yes.click();
           return modal;
         }
@@ -2783,7 +2791,10 @@
           if (!record || record.pending) throw new Error('上次提交未核实，未执行新操作');
           for (const id of ids) {
             const expected = p.targets.find(x => x.id === id), fresh = map.get(id);
-            if (!expected || !fresh || !sameValues(expected, fresh) || !eligible(fresh, p.params)) {
+            if (usesProductDeleteSnapshot(p)) {
+              if (!expected || !record.remaining.some(task => task.id === id)) throw new Error('任务不在原删除清单中');
+              if (!fresh) return false;
+            } else if (!expected || !fresh || !sameValues(expected, fresh) || !eligible(fresh, p.params)) {
               throw new Error('提交前任务 ' + id + ' 已变化，未提交');
             }
           }
@@ -2846,6 +2857,7 @@
           const map = checkpointRows(p, table);
           if (Array.from(map.values()).some(x => x.row.querySelector('input[type="checkbox"]')?.checked ||
               x.row.querySelector('[role="checkbox"][aria-checked="true"]'))) throw new Error('请先取消页面残留勾选，再继续本轮');
+          if (usesProductDeleteSnapshot(p)) return {...p, targets: remaining};
           const targets = [];
           for (const old of remaining) {
             const fresh = map.get(old.id);
@@ -2925,12 +2937,21 @@
           }
         }
         async function deleteProduct(p) {
-          let count = 0;
+          const ids = [], skippedIds = [];
+          const frozen = usesProductDeleteSnapshot(p);
+          const skipMissingTask = id => {
+            const record = checkpoint();
+            if (!record || record.pending) throw new Error('上次提交未核实，保留原清单');
+            finishAction([id]);
+            skippedIds.push(id);
+            log('原任务 ' + id + ' 已离开当前任务页，已跳过');
+          };
           for (const old of p.targets) {
-            if (state.stop) throw new Error('用户已停止；已完成 ' + count + ' 条');
-            const fresh = taskById(old.id);
-            if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) {
-              throw new Error('任务 ' + old.id + ' 已变化或不再符合删除条件；已完成 ' + count + ' 条');
+            if (state.stop) throw new Error('用户已停止；已完成 ' + ids.length + ' 条');
+            const fresh = frozen ? checkpointRows(p).get(old.id) : taskById(old.id);
+            if (frozen && !fresh) { skipMissingTask(old.id); continue; }
+            if (!frozen && (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params))) {
+              throw new Error('任务 ' + old.id + ' 已变化或不再符合删除条件；已完成 ' + ids.length + ' 条');
             }
             const icon = one(fresh.row.querySelectorAll('iconpark-icon[name="oc-icon-delete"]'),
               '任务 ' + old.id + ' 的单条删除按钮');
@@ -2941,8 +2962,11 @@
               await wait(() => {
                 try { return visibleDeleteModal(expected); } catch (_) { return null; }
               }, '任务 ' + old.id + ' 的删除确认', 8000);
-              if (state.stop) throw new Error('用户已停止；已完成 ' + count + ' 条');
-              await confirmDelete(expected, () => stageAction(p, [old.id]));
+              if (state.stop) throw new Error('用户已停止；已完成 ' + ids.length + ' 条');
+              if (!await confirmDelete(expected, () => stageAction(p, [old.id]))) {
+                skipMissingTask(old.id);
+                continue;
+              }
               submitted = true;
             } finally {
               if (!submitted) {
@@ -2952,9 +2976,10 @@
               }
             }
             await waitRemoved(p, [old.id]);
-            count++;
-            log('商品素材追投任务已删除 ' + old.id + '；本页累计 ' + count + ' 条');
+            ids.push(old.id);
+            log('商品素材追投任务已删除 ' + old.id + '；本页累计 ' + ids.length + ' 条');
           }
+          return { ids, skippedIds };
         }
         function setInput(input, value) {
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -3047,27 +3072,31 @@
             const existing = checkpoint();
             if (resume && !existing) throw new Error('当前计划没有可继续的本轮记录');
             if (!resume && existing) throw new Error('本轮尚未结束，请使用「继续本轮」');
-            const preflight = resume ? null : currentPreview();
-            const p = resume ? await resumePreview(existing) : {...preflight.p, scope: taskScope(preflight.t)};
+            const preflight = resume ? null : currentPreview(orchestrationId);
+            const p = resume ? await resumePreview(existing) : {...preflight.p, orchestrationId, scope: taskScope(preflight.t)};
             if (!resume) saveCheckpoint({preview: {...p, orchestrationId, targets: []}, remaining: p.targets, pending: null, deleteModeVersion: 2});
             action = p.params.action;
             phase('正在执行第 ' + p.page + ' 页，共 ' + p.targets.length + ' 条');
             log('开始执行 ' + action + '，任务 ID：' + p.targets.map(x => x.id).join(', '));
+            let ids = p.targets.map(target => target.id);
+            let skippedIds = [];
             if (p.targets.length) {
               if (isLiveDelete(action)) await deleteLive(p);
-              else if (isProductDelete(action)) await deleteProduct(p);
+              else if (isProductDelete(action)) ({ ids, skippedIds } = await deleteProduct(p));
               else await addBudget(p);
             }
+            const result = { count: ids.length, ids, skippedIds };
             const completedRun = p.orchestrationId || orchestrationId;
             if (completedRun && tabToken) {
               GM_setValue('qc-governor-completed-v2-' + tabToken,
-                { orchestrationId: completedRun, action, count: p.targets.length });
+                { orchestrationId: completedRun, action, ...result });
             }
             saveCheckpoint(null);
             state.preview = null;
             phase('本页操作完成，请等待平台刷新后再检查下一页');
-            report('本页 ' + p.targets.length + ' 条任务已完成；可继续检查当前页或下一页');
-            state.lastExec = { ok: true, action, count: p.targets.length, ids: p.targets.map(x => x.id), at: Date.now() };
+            report('本页 ' + result.count + ' 条任务已完成' + (skippedIds.length ? '，跳过 ' + skippedIds.length + ' 条' : '') +
+              '；可继续检查当前页或下一页');
+            state.lastExec = { ok: true, action, ...result, at: Date.now() };
           } catch (error) {
             state.lastExec = { ok: false, action, message: error.message, at: Date.now() };
             state.preview = null;
@@ -6750,7 +6779,8 @@
         await helperCall('governor', 'setAction', { action: step.action }, 10000);
         const { result } = await runWindowsGovernorWrite('resume', target, { ...target, action: step.action }, { sub: 'executing', resumes: (step.resumes || 0) + 1 });
         await closeHelper('governor');
-        return { note: '已继续本页并完成剩余 ' + result.count + ' 条' };
+        return { note: '已继续本页并完成剩余 ' + result.count + ' 条' +
+          (result.skippedIds?.length ? '，原页已找不到 ' + result.skippedIds.length + ' 条' : '') };
       }
       if (st.paused) throw new Error('该计划的调控助手存在另一轮记录，请先核对：' + st.phase);
       if (st.busy) throw new Error('调控助手正在执行：' + st.phase);
@@ -6771,7 +6801,8 @@
       }
       const { result } = await runWindowsGovernorWrite('execute', target, { expected: pv, orchestrationId: target.orchestrationId }, { sub: 'executing', ids: pv.ids });
       await closeHelper('governor');
-      return { note: '已执行 ' + result.count + ' 条：' + (result.ids || []).join(', ') + pageNote };
+      return { note: '已执行 ' + result.count + ' 条' + (result.ids?.length ? '：' + result.ids.join(', ') : '') +
+        (result.skippedIds?.length ? '，原页已找不到 ' + result.skippedIds.length + ' 条' : '') + pageNote };
     },
 
     async chase(step) {

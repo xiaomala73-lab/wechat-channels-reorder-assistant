@@ -3,8 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.18';
-const androidVersion = '0.2.15';
+const windowsVersion = '0.2.19';
+const androidVersion = '0.2.16';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -628,8 +628,79 @@ function adaptGovernorHelper(text) {
   text = replaceRange(text, '      const body = tables.find(', '      const footer = d.drawer.querySelector', '');
   text = replaceOnce(text, 'return { d, rows, column, roiLabels, page, size };',
     'return { d, rows, column, roiLabels, page, size, empty };');
-  return replaceOnce(text, 'function taskTotal(table) {',
+  text = replaceOnce(text, 'function taskTotal(table) {',
     'function taskTotal(table) {\n      if (table.empty) return 0;');
+  return adaptProductGovernor(text);
+}
+
+function adaptProductGovernor(text) {
+  text = replaceOnce(text, '    function currentPreview() {',
+    "    function usesProductDeleteSnapshot(p) {\n" +
+    "      return !!p.orchestrationId && p.kind === 'product' && isProductDelete(p.params.action);\n" +
+    '    }\n\n    function currentPreview(orchestrationId) {');
+  text = replaceOnce(text, '          roiLabels: table.roiLabels,\n          accountId:',
+    '          roiLabels: table.roiLabels, scope: taskScope(table),\n          accountId:');
+  text = replaceOnce(text, '      const map = rowsById(t);\n      for (const old of p.targets) {',
+    '      if (usesProductDeleteSnapshot({ ...p, orchestrationId })) {\n' +
+    "        if (taskScope(t) !== p.scope) throw new Error('调控筛选已变化，请重新检查');\n" +
+    '        return { p, t };\n' +
+    '      }\n' +
+    '      const map = rowsById(t);\n      for (const old of p.targets) {');
+  text = replaceOnce(text, '        const preflight = resume ? null : currentPreview();',
+    '        const preflight = resume ? null : currentPreview(orchestrationId);');
+  text = replaceOnce(text, '{...preflight.p, scope: taskScope(preflight.t)};',
+    '{...preflight.p, orchestrationId, scope: taskScope(preflight.t)};');
+  text = replaceOnce(text, '      beforeSubmit();\n      yes.click();',
+    '      if (beforeSubmit() === false) return null;\n      yes.click();');
+  text = replaceOnce(text, '        if (!expected || !fresh || !sameValues(expected, fresh) || !eligible(fresh, p.params)) {',
+    '        if (usesProductDeleteSnapshot(p)) {\n' +
+    "          if (!expected || !record.remaining.some(task => task.id === id)) throw new Error('任务不在原删除清单中');\n" +
+    '          if (!fresh) return false;\n' +
+    '        } else if (!expected || !fresh || !sameValues(expected, fresh) || !eligible(fresh, p.params)) {');
+  text = replaceOnce(text, "      const targets = [];\n      for (const old of remaining) {",
+    '      if (usesProductDeleteSnapshot(p)) return {...p, targets: remaining};\n' +
+    '      const targets = [];\n      for (const old of remaining) {');
+  text = replaceOnce(text, "        if (p.targets.length) {\n          if (isLiveDelete(action)) await deleteLive(p);\n          else if (isProductDelete(action)) await deleteProduct(p);",
+    "        let ids = p.targets.map(target => target.id);\n" +
+    "        let skippedIds = [];\n" +
+    "        if (p.targets.length) {\n" +
+    "          if (isLiveDelete(action)) await deleteLive(p);\n" +
+    "          else if (isProductDelete(action)) ({ ids, skippedIds } = await deleteProduct(p));");
+  text = replaceOnce(text, "        const completedRun = p.orchestrationId || orchestrationId;",
+    "        const result = { count: ids.length, ids, skippedIds };\n" +
+    "        const completedRun = p.orchestrationId || orchestrationId;");
+  text = replaceOnce(text, "{ orchestrationId: completedRun, action, count: p.targets.length });",
+    "{ orchestrationId: completedRun, action, ...result });");
+  text = replaceOnce(text, "        report('本页 ' + p.targets.length + ' 条任务已完成；可继续检查当前页或下一页');\n        state.lastExec = { ok: true, action, count: p.targets.length, ids: p.targets.map(x => x.id), at: Date.now() };",
+    "        report('本页 ' + result.count + ' 条任务已完成' + (skippedIds.length ? '，跳过 ' + skippedIds.length + ' 条' : '') +\n" +
+    "          '；可继续检查当前页或下一页');\n" +
+    "        state.lastExec = { ok: true, action, ...result, at: Date.now() };");
+  const start = '    async function deleteProduct(p) {';
+  const end = '    function setInput(input, value) {';
+  const from = text.indexOf(start), to = text.indexOf(end, from);
+  let deletion = text.slice(from, to);
+  deletion = replaceOnce(deletion, '      let count = 0;', '      const ids = [], skippedIds = [];\n' +
+    '      const frozen = usesProductDeleteSnapshot(p);\n' +
+    '      const skipMissingTask = id => {\n' +
+    '        const record = checkpoint();\n' +
+    "        if (!record || record.pending) throw new Error('上次提交未核实，保留原清单');\n" +
+    '        finishAction([id]);\n' +
+    '        skippedIds.push(id);\n' +
+    "        log('原任务 ' + id + ' 已离开当前任务页，已跳过');\n" +
+    '      };');
+  deletion = replaceOnce(deletion, '        const fresh = taskById(old.id);\n        if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) {',
+    '        const fresh = frozen ? checkpointRows(p).get(old.id) : taskById(old.id);\n' +
+    '        if (frozen && !fresh) { skipMissingTask(old.id); continue; }\n' +
+    '        if (!frozen && (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params))) {');
+  deletion = replaceOnce(deletion, '          await confirmDelete(expected, () => stageAction(p, [old.id]));',
+    '          if (!await confirmDelete(expected, () => stageAction(p, [old.id]))) {\n' +
+    '            skipMissingTask(old.id);\n' +
+    '            continue;\n' +
+    '          }');
+  deletion = replaceOnce(deletion, '        count++;\n        log(', '        ids.push(old.id);\n        log(');
+  deletion = deletion.replaceAll(' + count + ', ' + ids.length + ');
+  deletion = replaceOnce(deletion, '      }\n    }\n', '      }\n      return { ids, skippedIds };\n    }\n');
+  return replaceRange(text, start, end, deletion);
 }
 
 async function waitForChaseMaterials() {
@@ -1513,6 +1584,12 @@ function build(directory, { android = false } = {}) {
   text = replaceOnce(text, "return { note: (isDry() ? '演练：' : '') + '符合条件 ' + pv.count + ' 条' + pageNote };",
     "return { skipped: pv.count === 0, note: (isDry() ? '演练：' : '') +\n" +
     "          (pv.total === 0 ? '当前计划没有素材追投任务' : '符合条件 ' + pv.count + ' 条' + pageNote) };");
+  text = replaceOnce(text, "return { note: '已继续本页并完成剩余 ' + result.count + ' 条' };",
+    "return { note: '已继续本页并完成剩余 ' + result.count + ' 条' +\n" +
+    "          (result.skippedIds?.length ? '，原页已找不到 ' + result.skippedIds.length + ' 条' : '') };");
+  text = replaceOnce(text, "return { note: '已执行 ' + result.count + ' 条：' + (result.ids || []).join(', ') + pageNote };",
+    "return { note: '已执行 ' + result.count + ' 条' + (result.ids?.length ? '：' + result.ids.join(', ') : '') +\n" +
+    "        (result.skippedIds?.length ? '，原页已找不到 ' + result.skippedIds.length + ' 条' : '') + pageNote };");
   text = replaceOnce(text, "last.status === 'verified' || last.status === 'stopped_without_submit'",
     "last.status === 'verified' || (last.status === 'stopped_without_submit' && last.groups === 0 && !st.checkpoint)");
   text = replaceOnce(text, "return { note: last.status === 'verified'",

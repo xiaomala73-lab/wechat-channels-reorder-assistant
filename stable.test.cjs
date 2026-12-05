@@ -125,7 +125,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.18$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.19$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -134,7 +134,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.15$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.16$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -214,6 +214,77 @@ for (const [platform, bundle] of [['Windows', script], ['Android', androidScript
     assert.equal(page.run.steps[1].sub, 'started');
   });
 }
+
+for (const [platform, bundle] of [['Windows', script], ['Android', androidScript]]) {
+  test(platform + ' product deletion uses the approved task IDs despite refreshed ROI and skips a missing row', async () => {
+    const section = (from, to) => {
+      const start = bundle.indexOf(from);
+      const end = bundle.indexOf(to, start);
+      assert.ok(start >= 0 && end > start);
+      return bundle.slice(start, end);
+    };
+    const events = [];
+    const initial = [{ id: 'A', roi: 0.5 }, { id: 'B', roi: 0.6 }, { id: 'C', roi: 0.8 }];
+    const plan = { orchestrationId: 'run:4', kind: 'product', params: { action: 'product-delete' }, targets: initial };
+    const rows = new Map();
+    const table = { d: { drawer: {} } };
+    let record = { preview: plan, pending: null, remaining: initial };
+    for (const id of ['A', 'B', 'new']) {
+      rows.set(id, { id, roi: 2.5, row: { querySelectorAll: () => [{
+        click() { events.push('open ' + id); if (id === 'B') rows.delete('B'); },
+      }] } });
+    }
+    const yes = { click() { events.push('submit ' + record.pending.ids[0]); }, getAttribute: () => null };
+    const modal = { querySelectorAll: () => [yes], querySelector: () => ({ click: () => events.push('cancel') }) };
+    const read = expected => { assert.equal(expected.orchestrationId, plan.orchestrationId); return rows; };
+    const api = vm.runInNewContext(
+      section('function usesProductDeleteSnapshot(', 'function currentPreview(') +
+      section('async function confirmDelete(', 'function continuationKey(') +
+      section('function stageAction(', 'function actionConfirmed(') +
+      section('async function deleteProduct(', 'function setInput(') +
+      '({ deleteProduct, stageAction });', {
+        state: { stop: false }, isProductDelete: action => action === plan.params.action,
+        isLiveDelete: () => false, taskTable: () => table, checkpointRows: read, taskTotal: () => rows.size,
+        checkpoint: () => record, saveCheckpoint: next => { record = next; },
+        eligible: () => assert.fail('running product deletion must keep the approved list'),
+        sameValues: () => assert.fail('live values may change after preview'),
+        document: { querySelectorAll: () => [modal] }, visible: () => true,
+        text: el => el === yes ? '确定' : '确定删除所选的任务吗？', one: items => items[0],
+        wait: predicate => predicate(), visibleDeleteModal: () => modal, log() {},
+        waitRemoved(_plan, [id]) { assert.equal(record.pending.ids[0], id); rows.delete(id); record.pending = null; },
+      });
+    assert.throws(() => api.stageAction(plan, ['new']), /不在原删除清单/);
+    const result = await api.deleteProduct(plan);
+    assert.deepEqual(Array.from(result.ids), ['A']);
+    assert.deepEqual(Array.from(result.skippedIds), ['B', 'C']);
+    assert.deepEqual(events, ['open A', 'submit A', 'open B', 'cancel']);
+    assert.equal(rows.has('new'), true);
+    assert.equal(record.pending, null);
+  });
+}
+
+test('resuming product deletion uses the original remaining task IDs and guards the page scope', async () => {
+  const from = script.indexOf('function usesProductDeleteSnapshot(');
+  const to = script.indexOf('function currentPreview(', from);
+  const start = script.indexOf('async function resumePreview(');
+  const end = script.indexOf('async function deleteLive(', start);
+  const params = { action: 'product-delete' };
+  const remaining = [{ id: 'B', roi: 0.58 }];
+  const record = { preview: { params, orchestrationId: 'run:4', kind: 'product', page: '1' }, remaining, pending: null };
+  let page = '1';
+  const resume = vm.runInNewContext(script.slice(from, to) + script.slice(start, end) + 'resumePreview;', {
+    settings: () => params, checkpoint: () => record, isProductDelete: () => true,
+    document: { querySelectorAll: () => [] }, assertLock: () => ({ drawer: {} }), taskTable: () => ({ page }),
+    checkpointRows: (expected, actual) => {
+      if (expected.page !== actual.page) throw new Error('wrong page');
+      return new Map([['B', { roi: 2.0, row: { querySelector: () => null } }]]);
+    },
+    eligible: () => assert.fail('resume must keep the original list'),
+  });
+  assert.equal((await resume(record)).targets, remaining);
+  page = '2';
+  await assert.rejects(resume(record), /wrong page/);
+});
 
 test('Windows speed clears a retained task-name filter with the drawer’s own control', async () => {
   const start = script.indexOf('async function clearSpeedTaskSearch(');
@@ -387,7 +458,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.15/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.16/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });

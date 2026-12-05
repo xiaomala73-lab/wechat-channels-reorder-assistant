@@ -125,7 +125,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.17$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.18$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -134,15 +134,15 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.14$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.15$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
 });
 
-function windowsPopupFixture() {
-  const start = script.indexOf('  function byText(');
-  const end = script.indexOf('  // ----------------------------- 安全点击', start);
+function popupFixture(bundle) {
+  const start = bundle.indexOf('  function isKnownPromotion(');
+  const end = bundle.indexOf('  // ----------------------------- 安全点击', start);
   const popups = [], calls = [];
   const run = { id: 'run', idx: 1, steps: [{ status: 'done' }, { kind: 'enter', status: 'running', sub: '' }] };
   const createPopup = (words, controls = []) => {
@@ -159,7 +159,7 @@ function windowsPopupFixture() {
     popups.push(popup);
     return popup;
   };
-  const api = vm.runInNewContext(script.slice(start, end) + '\n({ dismissKnownPopups, clearPopups });', {
+  const api = vm.runInNewContext(bundle.slice(start, end) + '\n({ clearPopups });', {
     document: {
       querySelector: () => null,
       querySelectorAll: selector => selector.startsWith('h1,') ? [] : popups,
@@ -175,50 +175,45 @@ function windowsPopupFixture() {
   return { ...api, createPopup, popups, calls, run };
 }
 
-test('Windows closes both screenshot popups without touching the promotion or survey submit', () => {
-  const page = windowsPopupFixture();
-  page.createPopup('全店托管重磅升级 单号单账户升级多号多账户投放', [
-    ['立即开启全店托管', { class: 'closeBtn' }], ['', { class: 'closeBtn-x1' }],
-  ]);
-  page.createPopup('千川体验小调研', [['提交', { type: 'submit' }], ['×']]);
-  assert.equal(page.dismissKnownPopups(), 2);
-  assert.deepEqual(page.calls, ['closeBtn-x1', '×']);
-  assert.equal(page.dismissKnownPopups(), 0);
-});
+for (const [platform, bundle] of [['Windows', script], ['Android', androidScript]]) {
+  test(platform + ' saves the current step and refreshes once without clicking popup controls', async () => {
+    const page = popupFixture(bundle);
+    page.createPopup('全店托管重磅升级', [['立即开启全店托管'], ['关闭']]);
+    page.createPopup('千川体验小调研 提交', [['提交', { type: 'submit' }], ['×']]);
+    await assert.rejects(page.clearPopups(), /页面刷新未完成/);
+    assert.equal(page.calls.length, 2);
+    const [save, reload] = page.calls;
+    assert.equal(save[0], 'save');
+    assert.equal(save[1].idx, 1);
+    assert.equal(save[1].steps[0].status, 'done');
+    assert.equal(save[1].steps[1].status, 'running');
+    assert.ok(save[1].steps[1].popupRefreshAt);
+    assert.equal(reload, 'reload');
+    await assert.rejects(page.clearPopups(), /刷新后仍有千川弹窗需要处理/);
+    assert.equal(page.calls.length, 2);
+    page.popups.length = 0;
+    await page.clearPopups();
+    assert.equal(page.run.idx, 1);
+  });
 
-test('Windows saves the same step before one popup refresh and accepts a clear page on resume', async () => {
-  const page = windowsPopupFixture();
-  page.createPopup('全店托管重磅升级', [['立即开启全店托管']]);
-  await assert.rejects(page.clearPopups(), /页面刷新未完成/);
-  assert.equal(page.calls.length, 2);
-  const [save, reload] = page.calls;
-  assert.equal(save[0], 'save');
-  assert.equal(save[1].idx, 1);
-  assert.equal(save[1].steps[0].status, 'done');
-  assert.equal(save[1].steps[1].status, 'running');
-  assert.ok(save[1].steps[1].popupRefreshAt);
-  assert.equal(reload, 'reload');
-  await assert.rejects(page.clearPopups(), /刷新后仍有千川弹窗需要处理/);
-  assert.equal(page.calls.length, 2);
-  page.popups.length = 0;
-  await page.clearPopups();
-  assert.equal(page.run.idx, 1);
-});
-
-test('Windows pauses for verification or submission popups and preserves mid-submission checkpoints', async () => {
-  const page = windowsPopupFixture();
-  page.createPopup('千川体验小调研', [['×']]);
-  page.createPopup('安全验证 请完成滑块验证', [['关闭']]);
-  assert.equal(page.dismissKnownPopups(), 1);
-  await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
-  assert.deepEqual(page.calls, ['×']);
-  page.popups.length = 0;
-  page.createPopup('全店托管重磅升级', [['立即开启全店托管']]);
-  page.run.steps[1].sub = 'started';
-  await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
-  assert.deepEqual(page.calls, ['×']);
-  assert.equal(page.run.steps[1].sub, 'started');
-});
+  test(platform + ' preserves verification and in-progress submissions without refreshing or clicking', async () => {
+    const page = popupFixture(bundle);
+    page.createPopup('千川体验小调研', [['×']]);
+    page.createPopup('安全验证 请完成滑块验证', [['关闭']]);
+    await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
+    assert.deepEqual(page.calls, []);
+    page.popups.length = 0;
+    page.createPopup('新建追投任务', [['提交'], ['关闭']]);
+    await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
+    assert.deepEqual(page.calls, []);
+    page.popups.length = 0;
+    page.createPopup('全店托管重磅升级', [['立即开启全店托管'], ['×']]);
+    page.run.steps[1].sub = 'started';
+    await assert.rejects(page.clearPopups(), /千川弹窗需要处理/);
+    assert.deepEqual(page.calls, []);
+    assert.equal(page.run.steps[1].sub, 'started');
+  });
+}
 
 test('Windows speed clears a retained task-name filter with the drawer’s own control', async () => {
   const start = script.indexOf('async function clearSpeedTaskSearch(');
@@ -392,7 +387,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.14/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.15/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });

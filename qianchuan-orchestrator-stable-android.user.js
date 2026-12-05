@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.14
+// @version      0.2.15
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.14';
+  const VERSION = '0.2.15';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -179,62 +179,68 @@
   }
 
   // ----------------------------- 弹窗处理 -----------------------------
-  function byText(root, texts) {
-    const matches = Array.from(root.querySelectorAll('button, [role="button"]'))
-      .filter(el => visible(el) && texts.includes(text(el)));
-    return matches.length === 1 ? matches[0] : null;
+  function isKnownPromotion(el) {
+    return el.matches('.star-aigc-montage-modal,.overall-star-material-guide-modal-wrap,.overall-release-modal-v2-wrap') ||
+      /全店托管重磅升级|单号单账户升级多号多账户投放|千川体验小调研|星选素材已支持\s*AIGC\s*混剪|投放千川星选素材\s*补充优质素材|开启联盟合作达人自动投/.test(text(el));
   }
-  const KNOWN_POPUPS = [
-    { name: '星选素材已支持AIGC混剪',
-      match: el => el.matches('.star-aigc-montage-modal') || /星选素材已支持\s*AIGC\s*混剪/.test(text(el)),
-      close: el => byText(el, ['我知道了']) },
-    { name: '投放千川星选素材推广',
-      match: el => el.matches('.overall-star-material-guide-modal-wrap') || /投放千川星选素材\s*补充优质素材/.test(text(el)),
-      close: el => el.querySelector('iconpark-icon.close') },
-    { name: '乘方能力推广',
-      match: el => el.matches('.overall-release-modal-v2-wrap'),
-      close: el => el.querySelector('button.close-button') },
-    { name: '联盟合作达人自动投推广',
-      match: el => /开启联盟合作达人自动投/.test(text(el)),
-      close: el => el.querySelector('.tools-vmok-plugin-modal__close-icon') }
-  ];
+
+  function floatingPromotions() {
+    const roots = new Set();
+    const dialogSelector = 'dialog[open],[role="dialog"],[role="alertdialog"],.main-vmok-plugin-modal__wrap,.tools-vmok-plugin-modal__wrap';
+    const headings = document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],[class*="survey" i],[class*="questionnaire" i]');
+    for (const heading of headings) {
+      if (!visible(heading) || text(heading).length > 85 || !isKnownPromotion(heading)) continue;
+      const dialog = heading.closest(dialogSelector);
+      if (dialog && visible(dialog)) { roots.add(dialog); continue; }
+      for (let parent = heading.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (getComputedStyle(parent).position === 'fixed' && visible(parent)) { roots.add(parent); break; }
+      }
+    }
+    return [...roots];
+  }
+
   function popupCandidates() {
     const drawer = document.querySelector('.ad-detail-wrapper');
-    const all = Array.from(document.querySelectorAll(
-      '.tools-vmok-plugin-modal__wrap, .main-vmok-plugin-modal__wrap, .shepherd-element, [role="alertdialog"], [role="dialog"][aria-modal="true"], .star-aigc-montage-modal, .overall-star-material-guide-modal-wrap, .overall-release-modal-v2-wrap'))
-      .filter(visible)
-      .filter(el => !(drawer && el.contains(drawer)) && !el.closest('.aurora-qc-drawer'));
-    return all.filter(el => !all.some(other => other !== el && other.contains(el) && KNOWN_POPUPS.some(k => k.match(other))));
+    const dialogs = document.querySelectorAll(
+      '.tools-vmok-plugin-modal__wrap,.main-vmok-plugin-modal__wrap,.shepherd-element,[role="alertdialog"],' +
+      '[role="dialog"][aria-modal="true"],dialog[open],.star-aigc-montage-modal,' +
+      '.overall-star-material-guide-modal-wrap,.overall-release-modal-v2-wrap'
+    );
+    const popups = [...new Set([...dialogs, ...floatingPromotions()])].filter(el =>
+      visible(el) && !(drawer && el.contains(drawer)) && (!el.closest('.aurora-qc-drawer') || isKnownPromotion(el)));
+    return popups.filter(el => !popups.some(parent => parent !== el && parent.contains(el) && isKnownPromotion(parent)));
   }
-  function clickPopupControl(control) {
-    control.click();
+
+  function isProtectedPopup(el) {
+    return /验证码|滑块验证|安全验证|人机验证|扫码|登录失效|重新登录|请先?登录|会话过期|账号异常|权限不足|访问受限|平台风控|确认删除|确定删除|新建调控任务|新建追投任务|编辑预算|修改预算|确认提交|确认充值|确认支付|确认付款|支付密码/.test(text(el));
   }
-  // 后台巡检：只关闭登记过的推广弹窗；助手执行中也可以运行（这些弹窗与助手的确认框无关）
-  function dismissKnownPopups() {
-    checkStop();
-    let closed = 0;
-    for (const el of popupCandidates()) {
-      if (/验证码|滑块验证|登录失效|权限不足|访问受限|平台风控|确认删除|确定删除/.test(text(el))) continue;
-      const known = KNOWN_POPUPS.find(k => { try { return k.match(el); } catch (_) { return false; } });
-      if (!known) continue;
-      const control = known.close(el);
-      if (!visible(control)) continue;
-      clickPopupControl(control);
-      closed++;
-      log('关闭弹窗：' + known.name);
+
+  async function checkNavigationPopups() {
+    const popups = popupCandidates();
+    if (!popups.length) return;
+    const run = checkStop();
+    const step = run.steps[run.idx];
+    const sameStep = currentExecution?.id === run.id && currentExecution.idx === run.idx;
+    const canRefresh = popups.every(el => !isProtectedPopup(el) &&
+      (isKnownPromotion(el) || !/确认|确定|提交|删除|充值|支付|付款/.test(text(el))));
+    if (!sameStep || !canRefresh || !step || step.sub || step.popupRefreshAt) {
+      const detail = text(popups[0]).slice(0, 160) || String(popups[0].className);
+      const prefix = step?.popupRefreshAt ? '刷新后仍有千川弹窗需要处理' : '千川弹窗需要处理';
+      throw new Error(prefix + '：「' + detail + '」');
     }
-    return closed;
+    step.popupRefreshAt = Date.now();
+    run.phase = '检测到千川弹窗，刷新一次并从当前步骤继续';
+    runLog(run, run.phase);
+    saveRun(run);
+    location.reload();
+    await sleep(12000);
+    throw new Error('千川页面刷新未完成，请在原标签页核对后从断点继续');
   }
-  // 仅处理已识别的推广弹窗。保留未知弹窗供用户检查。
+
   async function clearPopups() {
-    for (let round = 0; round < 8; round++) {
-      await sleep(round ? 900 : 300);
-      if (dismissKnownPopups()) continue;
-      const popup = popupCandidates()[0];
-      if (popup) throw new Error('千川弹窗需要处理：「' + (text(popup).slice(0, 160) || String(popup.className)) + '」');
-      if (round >= 1) return;
-    }
-    throw new Error('千川弹窗持续出现，已停止');
+    await checkNavigationPopups();
+    await sleep(300);
+    await checkNavigationPopups();
   }
 
   // ----------------------------- 安全点击 -----------------------------
@@ -258,8 +264,8 @@
     const end = Date.now() + timeout;
     let lastError = '';
     while (Date.now() < end) {
-      checkStop();
-      dismissKnownPopups();
+      const run = checkStop();
+      if (!run.steps[run.idx]?.sub) await checkNavigationPopups();
       try {
         const value = check();
         if (value) return value;
@@ -3355,20 +3361,9 @@
       var CLICK_SETTLE_MS = 520;
 
       async function dismissKnownPromo() {
-        var matches = Array.from(document.querySelectorAll('.tools-vmok-plugin-modal__wrap')).filter(function (el) {
-          return visible(el) && exactText(el).includes('开启联盟合作达人自动投') &&
-            exactText(el).includes('新建自动投放计划');
-        });
-        if (!matches.length) return;
-        var promo = unique(matches, '联盟合作达人自动投推广弹窗');
-        var close = unique(promo.querySelectorAll('.tools-vmok-plugin-modal__close-icon'), '推广弹窗关闭按钮');
-        setPhase('关闭联盟合作达人自动投推广弹窗');
-        await sleep(CLICK_PREVIEW_MS);
-        if (!visible(promo) || !visible(close)) throw new Error('推广弹窗关闭按钮已变化');
-        close.click();
-        await waitFor(function () { return !visible(promo); }, '推广弹窗关闭', 5000);
-        await sleep(CLICK_SETTLE_MS);
-        addLog('已关闭联盟合作达人自动投推广弹窗');
+        const promo = Array.from(document.querySelectorAll('.tools-vmok-plugin-modal__wrap')).find(el =>
+          visible(el) && exactText(el).includes('开启联盟合作达人自动投') && exactText(el).includes('新建自动投放计划'));
+        if (promo) await checkNavigationPopups();
       }
 
       async function safeClick(el, label, allowDuringStop, onBeforeClick) {
@@ -6707,6 +6702,10 @@
   }
   async function helperCall(name, cmd, args, timeout = 60000, checkpoint = null) {
     await waitHelper(name);
+    if (checkpoint) {
+      const run = checkStop();
+      if (!run.steps[run.idx]?.sub) await checkNavigationPopups();
+    }
     const label = HELPERS[name].label + '「' + cmd + '」';
     log('调用 ' + label + (args && Object.keys(args).length ? ' ' + JSON.stringify(args) : ''));
     const id = sendCommand(name, cmd, args, checkpoint);
@@ -6714,7 +6713,6 @@
     const end = Date.now() + timeout;
     while (Date.now() < end) {
       checkStop();
-      dismissKnownPopups();
       const st = helperStatus(name);
       if (name === 'speed' && ['startFirst', 'recheckFirst'].includes(cmd) && st?.phase && st.phase !== lastPhase) {
         lastPhase = st.phase;
@@ -6893,6 +6891,7 @@
         return { note: '演练：已识别素材表和分页，已验证追投设置（' + result.mode + '，每组 ' +
           (result.mode === 'roi' ? result.roiGroupSize : result.dateGroupSize) + ' 条）' };
       }
+      await checkNavigationPopups();
       sendCommand('chase', 'start', target, { sub: 'started', startedAt: Date.now(), resumes: 0 });
       return await monitorChase(target);
     },
@@ -6948,7 +6947,6 @@
     while (Date.now() <= deadline) {
       const current = checkStop();
       const step = current.steps[current.idx];
-      dismissKnownPopups();
       const st = helperStatus('chase');
       const command = st?.lastCmd?.id === step.cmdId ? st.lastCmd : null;
       if (!st || st.busy || st.refreshing || st.refreshPending || command?.state === 'running' ||
@@ -7014,10 +7012,6 @@
       return;
     }
     looping = true;
-    const watcher = setInterval(() => {
-      const run = loadRun();
-      if (run && run.status === 'running' && run.tab === TAB) dismissKnownPopups();
-    }, 800);
     try {
       await waitPageSettled();
       while (!document.hidden) {
@@ -7076,7 +7070,6 @@
         }
       }
     } finally {
-      clearInterval(watcher);
       looping = false;
       render();
       if (restartRequested) {

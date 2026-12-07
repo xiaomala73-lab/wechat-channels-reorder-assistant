@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频号订单成本保障风险预警
 // @namespace    local.channels.cost-protection-risk
-// @version      0.1.10
+// @version      0.1.11
 // @description  按ROI范围扫描在投标准订单，估算成本保障风险并由用户决定是否停止加热
 // @match        https://channels.weixin.qq.com/promote/*
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E8%AE%A2%E5%8D%95%E6%88%90%E6%9C%AC%E4%BF%9D%E9%9A%9C%E9%A3%8E%E9%99%A9%E9%A2%84%E8%AD%A6.user.js
@@ -215,7 +215,11 @@
   }
   function checkedStatuses(field = statusFilter()) {
     return [...field.querySelectorAll('li')]
-      .filter(li => li.classList.contains('checked'))
+      // checked 样式类在详情返回、取消勾选后可能残留；以原生复选框状态为准。
+      .filter(li => {
+        const input = li.querySelector('input[type="checkbox"]');
+        return input ? input.checked : li.classList.contains('checked');
+      })
       .map(li => clean(li.querySelector('[title]')?.getAttribute('title') || li.innerText));
   }
   async function setStatusFilters(statuses) {
@@ -252,6 +256,8 @@
     if (isMenuOpen()) throw new Error('订单状态菜单未能收起，未提交筛选');
   }
   async function applyStatusFilter(expectedStatuses) {
+    // 切换复选项时平台也可能临时重建表头，等到表格可读后再采集基线。
+    await waitStopState(() => isList(), '筛选前订单列表加载');
     const beforeTotal = orderTotal();
     const beforeSignature = rowsSignature();
     const expected = new Set(expectedStatuses);
@@ -263,7 +269,11 @@
     let lastSignature = '';
     let stableSince = 0;
     while (Date.now() < deadline) {
-      if (!isList()) throw new Error('筛选期间已离开标准订单列表');
+      if (!/\/promote\/pages\/platform\/order-list\/?$/.test(location.pathname)) throw new Error('筛选期间已离开标准订单列表');
+      if (!isList()) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        continue;
+      }
       const rows = readRows();
       const total = orderTotal();
       const signature = rowsSignature(rows);
@@ -271,11 +281,13 @@
         ? true
         : rows.length > 0 && rows.every(row => [...expected].some(status => row.status.includes(status)));
       const changed = (total !== null && beforeTotal !== null && total !== beforeTotal) || signature !== beforeSignature;
-      if (signature && signature === lastSignature) {
+      const settledSignature = String(total) + ':' + signature;
+      const totalMatchesRows = total !== null && total >= rows.length && !(total === 0 && rows.length > 0);
+      if (signature && settledSignature === lastSignature) {
         if (!stableSince) stableSince = Date.now();
-        if (Date.now() - stableSince >= 350 && rowsMatch && (changed || alreadyApplied)) return;
+        if (Date.now() - stableSince >= 350 && totalMatchesRows && rowsMatch && (changed || alreadyApplied)) return;
       } else {
-        lastSignature = signature;
+        lastSignature = settledSignature;
         stableSince = 0;
       }
       await new Promise(resolve => setTimeout(resolve, 150));
@@ -439,11 +451,33 @@
       inspect();
     });
   }
+  async function prepareStopList() {
+    await waitStopState(() => {
+      if (!isList()) return false;
+      const field = document.querySelector('.finder-card .finder-ui-desktop-form__dropdowncascade-label');
+      const filterButton = [...document.querySelectorAll('.finder-card button')].find(el => visible(el) && clean(el.innerText) === '筛选');
+      return field && visible(field) && filterButton;
+    }, '在投订单列表控件加载');
+    // 详情返回会重建列表并丢失筛选，不能沿用上一笔的页数与状态。
+    // 每笔重新提交筛选；若恰逢平台重建覆盖了筛选，只重新筛选，不重复停止订单。
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assertStopAccount();
+      await setStatusFilters(['加热中']);
+      await applyStatusFilter(['加热中']);
+      const rows = await gotoPage(pageNumber());
+      const checked = checkedStatuses(), selected = selectedStatuses();
+      const activeOnly = rows.length > 0 && rows.every(row => /加热中|投放中/.test(row.status) && !/已结束|已取消|结束中|结算中|审核未通过/.test(row.status));
+      if (checked.length === 1 && checked[0] === '加热中' && selected.length === 1 && selected[0] === '加热中' && activeOnly) {
+        const pages = maxPage();
+        if (pages > 20) throw new Error('重新筛选后确认“加热中”列表仍超过20页，请缩小日期范围后重新扫描');
+        return;
+      }
+    }
+    throw new Error('返回后未能恢复并核验“加热中”筛选；未操作下一笔订单');
+  }
   async function locateStopOrder(item) {
-    assertStopAccount();
-    if (!isList()) throw new Error('当前不在标准订单列表');
+    await prepareStopList();
     const pages = maxPage();
-    if (pages > 20) throw new Error('在投列表超过20页，请重新扫描');
     // 恢复筛选、其他订单结束后，扫描时的页码只作为提示，最终必须按编号寻找。
     const order = [...new Set([pageNumber(), Math.min(item.page, pages),
       ...Array.from({ length: pages }, (_, i) => i + 1)])];
@@ -464,8 +498,21 @@
     if (!assessed || group !== groupKey) throw new Error('订单 ' + item.id + ' 的实时 ROI 或风险分组已变化，未停止该订单，请重新扫描');
     return assessed;
   }
+  function stopSubmittedState(id) {
+    // 平台可能直接返回列表；只有同一完整订单号的“结算中”等状态才是本次提交回执。
+    if (/\/promote\/pages\/platform\/order-list\/?$/.test(location.pathname)) {
+      if (!isList()) return false;
+      const row = readRows().find(row => row.id === id);
+      return row && /^(?:结算中|结束中|已停止加热|已结束(?:\s*[-－—]\s*.*)?)$/.test(clean(row.status));
+    }
+    assertDetail(id);
+    const success = dialogWithTitle('已停止加热');
+    const settled = [...document.querySelectorAll('.finder-card-title__title')].some(el =>
+      visible(el) && /^(?:订单)?(?:结算中|结束中|已停止加热|已结束|加热已结束)$/.test(clean(el.innerText)));
+    return success || settled;
+  }
   async function returnStopList() {
-    history.back();
+    if (!isList()) history.back();
     await waitStopState(() => isList(), '返回订单列表');
   }
   async function processStop(item, groupKey) {
@@ -510,13 +557,7 @@
     assertHeatingDetail(item.id);
     recordStop(item.id, 'pending');
     button.click();
-    await waitStopState(() => {
-      assertDetail(item.id);
-      const success = dialogWithTitle('已停止加热');
-      const ended = [...document.querySelectorAll('.finder-card-title__title')].some(el =>
-        visible(el) && /^(?:订单)?(?:已停止加热|已结束|加热已结束)$/.test(clean(el.innerText)));
-      return success || ended;
-    }, '平台停止成功反馈', 25000);
+    await waitStopState(() => stopSubmittedState(item.id), '平台停止成功反馈', 25000);
     recordStop(item.id, 'submitted');
     state.rows = state.rows.filter(row => row.id !== item.id);
     const success = dialogWithTitle('已停止加热');
@@ -535,8 +576,6 @@
     let originalStatuses, confirmed = 0, currentId = "";
     try {
       originalStatuses = checkedStatuses();
-      await setStatusFilters(['加热中']);
-      await applyStatusFilter(['加热中']);
       for (let index = 0; index < items.length; index++) {
         state.stopProgress = label + '：正在处理 ' + (index + 1) + '/' + items.length + ' · ' + items[index].id;
         render();
@@ -599,7 +638,7 @@
       ? state.page ? `正在扫描第 ${state.page}/${state.totalPages} 页 · 已读取 ${state.rows.length} 笔` : '正在应用“加热中”筛选…'
       : state.complete ? `扫描完成 · ${roiRangeLabel} · 在投 ${state.rows.length} 笔 · ROI 已读取 ${readableRoiCount} 笔 / 未读取 ${state.rows.length - readableRoiCount} 笔` : '尚未完成扫描';
     const position = currentPosition();
-    shadow.innerHTML = css + `<button id="launch" class="launcher" style="display:${open ? 'none' : 'block'}">成本风险</button><section class="panel" style="left:${position.left}px;top:${position.top}px;display:${open ? 'flex' : 'none'}"><header class="head"><div><strong>视频号成本保障风险预警</strong><small>v0.1.10 · 趋势估算 · 不代表平台确认赔付</small></div><button id="min" title="最小化">−</button></header><main class="body"><section class="card"><div class="title">账户与扫描</div><div class="muted">${esc(state.account || accountName() || '尚未识别账户')}</div><div class="rangeRow"><div class="rangeField"><label for="minimum">ROI ≥</label><input id="minimum" inputmode="decimal" placeholder="不限" value="${esc(defaults.roiMinimum)}" ${state.scanning || state.stopping?'disabled':''}></div><div class="rangeField"><label for="maximum">ROI ≤</label><input id="maximum" inputmode="decimal" placeholder="不限" value="${esc(defaults.roiMaximum)}" ${state.scanning || state.stopping?'disabled':''}></div></div><div class="hint">填写上下限可筛选区间；只填“ROI ≤”即可按低 ROI 筛选。</div><div class="row"><button class="btn primary" id="scan" ${state.scanning || state.stopping?'disabled':''}>${state.scanning?'正在扫描…':'扫描加热中的订单'}</button></div><div class="status" style="margin-top:9px">${state.stopping ? esc(state.stopProgress) : progressLabel}</div>${state.scanning ? `<div class="progress ${state.page ? '' : 'indeterminate'}"><span style="width:${state.page ? progressPercent : 35}%"></span></div>` : ''}<div class="hint">临时筛选“加热中”并扫描全部分页，结束后恢复原筛选与页码。预测比例严格超过 120% 归为超过赔付线。</div></section>${state.complete ? `<section class="card"><div class="title">扫描汇总</div><div class="stats"><div class="stat"><b>${state.rows.length}</b><span>读取订单</span></div><div class="stat"><b>${activeCount}</b><span>在投订单</span></div><div class="stat"><b>${list.length}</b><span>ROI 条件命中</span></div></div></section>${groupCard('未超过赔付线', 'below', groups.below)}${groupCard('超过赔付线', 'above', groups.above)}<section class="card"><div class="title">暂无法判断 · ${groups.unknown.length} 笔</div><div class="hint">ROI 出价或缺少成交样本，无法可靠估算赔付线；不会误归入未超过线。</div><div class="list">${renderItems(groups.unknown, false)}</div></section>` : `<section class="card"><div class="title">扫描结果</div><div class="muted">扫描完成后按 ROI 条件和预测赔付线分组显示订单。</div></section>`}${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}<section class="card"><div class="title">判定与操作</div><div class="muted">趋势估算使用当前成交成本外推。平台有效成交、支付方式及其他赔付资格仍需人工核实。停止前逐单复核编号、状态和指标；批量操作自动完成已核验的停止确认；收到平台成功反馈后继续，异常时暂停且不重复提交。</div></section></main></section>`;
+    shadow.innerHTML = css + `<button id="launch" class="launcher" style="display:${open ? 'none' : 'block'}">成本风险</button><section class="panel" style="left:${position.left}px;top:${position.top}px;display:${open ? 'flex' : 'none'}"><header class="head"><div><strong>视频号成本保障风险预警</strong><small>v0.1.11 · 趋势估算 · 不代表平台确认赔付</small></div><button id="min" title="最小化">−</button></header><main class="body"><section class="card"><div class="title">账户与扫描</div><div class="muted">${esc(state.account || accountName() || '尚未识别账户')}</div><div class="rangeRow"><div class="rangeField"><label for="minimum">ROI ≥</label><input id="minimum" inputmode="decimal" placeholder="不限" value="${esc(defaults.roiMinimum)}" ${state.scanning || state.stopping?'disabled':''}></div><div class="rangeField"><label for="maximum">ROI ≤</label><input id="maximum" inputmode="decimal" placeholder="不限" value="${esc(defaults.roiMaximum)}" ${state.scanning || state.stopping?'disabled':''}></div></div><div class="hint">填写上下限可筛选区间；只填“ROI ≤”即可按低 ROI 筛选。</div><div class="row"><button class="btn primary" id="scan" ${state.scanning || state.stopping?'disabled':''}>${state.scanning?'正在扫描…':'扫描加热中的订单'}</button></div><div class="status" style="margin-top:9px">${state.stopping ? esc(state.stopProgress) : progressLabel}</div>${state.scanning ? `<div class="progress ${state.page ? '' : 'indeterminate'}"><span style="width:${state.page ? progressPercent : 35}%"></span></div>` : ''}<div class="hint">临时筛选“加热中”并扫描全部分页，结束后恢复原筛选与页码。预测比例严格超过 120% 归为超过赔付线。</div></section>${state.complete ? `<section class="card"><div class="title">扫描汇总</div><div class="stats"><div class="stat"><b>${state.rows.length}</b><span>读取订单</span></div><div class="stat"><b>${activeCount}</b><span>在投订单</span></div><div class="stat"><b>${list.length}</b><span>ROI 条件命中</span></div></div></section>${groupCard('未超过赔付线', 'below', groups.below)}${groupCard('超过赔付线', 'above', groups.above)}<section class="card"><div class="title">暂无法判断 · ${groups.unknown.length} 笔</div><div class="hint">ROI 出价或缺少成交样本，无法可靠估算赔付线；不会误归入未超过线。</div><div class="list">${renderItems(groups.unknown, false)}</div></section>` : `<section class="card"><div class="title">扫描结果</div><div class="muted">扫描完成后按 ROI 条件和预测赔付线分组显示订单。</div></section>`}${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}<section class="card"><div class="title">判定与操作</div><div class="muted">趋势估算使用当前成交成本外推。平台有效成交、支付方式及其他赔付资格仍需人工核实。停止前逐单复核编号、状态和指标；批量操作自动完成已核验的停止确认；收到平台成功反馈后继续，异常时暂停且不重复提交。</div></section></main></section>`;
     bindPanelDrag();
     shadow.querySelector('#launch')?.addEventListener('click', () => { open = true; render(); });
     shadow.querySelector('#min')?.addEventListener('click', () => { open = false; render(); });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.19
+// @version      0.2.20
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.19';
+  const VERSION = '0.2.20';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -3567,9 +3567,11 @@
           planName: planName, planKind: livePlan ? 'live' : 'product' };
       }
 
-      function chasePlanDefaults(planId) {
+      function chasePlanDefaults(planId, accountId) {
         const size = planId === '1832800495529143' ? 1 : planId === '1840851764337800' ? 2 : 0;
-        return { maxGroups: 20, roiGroupSize: size || 10, dateGroupSize: size || 20, tailMin: size || 5 };
+        const groupSize = accountId === '1802095151281444' ? 3 : size;
+        return { maxGroups: 20, roiGroupSize: groupSize || 10, dateGroupSize: groupSize || 20,
+          tailMin: Math.min(size || 5, groupSize || 5) };
       }
 
       async function captureCurrent() {
@@ -3588,7 +3590,7 @@
             state.config.mode = 'roi';
             state.config.budget = 100;
             state.config.hours = 24;
-            Object.assign(state.config, chasePlanDefaults(current.planId));
+            Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId));
             state.config.roiThreshold = current.planKind === 'live'
               ? (LIVE_PLAN_ROI_DEFAULTS[current.planId] ?? 2)
               : 1;

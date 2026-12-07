@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 直播定时调速 | [v1.2.11](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-windows.user.js) | [v1.2.15](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.1.19](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
-| 素材追投 | [v0.4.44](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-windows.user.js) | [v0.4.46](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
+| 素材追投 | [v0.4.45](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-windows.user.js) | [v0.4.47](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
 
 | 视频号助手 | 安装与订阅 |
@@ -31,7 +31,7 @@
 
 安卓四个千川助手的面板和侧边入口会抵消网页双指缩放；横屏和竖屏各自保留拖动位置。窄屏或键盘弹出时，面板会收窄或缩短以留在可见区域。
 
-素材追投在 Windows 和安卓的计划锁定后，默认每轮最多 20 组。计划 `1832800495529143` 默认每组 1 条，计划 `1840851764337800` 默认每组 2 条，适用于 ROI 和日期模式。其他计划沿用原每组条数，预填值仍可手改。
+素材追投在 Windows 和安卓的计划锁定后，默认每轮最多 20 组。计划 `1832800495529143` 默认每组 1 条，计划 `1840851764337800` 默认每组 2 条，适用于 ROI 和日期模式。账户 `1802095151281444` 的独立素材追投脚本默认每组 3 条，优先于计划默认值，ROI 和日期模式都适用。其他账户沿用原每组条数，预填值仍可手改。
 
 素材追投、调控、零消耗素材清理异常暂停后，回原计划并点「继续本轮」。进度保留在原浏览器标签页，刷新后可重新锁定原计划再续跑，不在设备之间同步。追投沿用已提交组数及素材 ID；调控只处理原已确认清单中尚未完成且依然符合条件的任务；清理沿用原页、累计删除额度和 AIGC 逐条排查进度。提交结果不明时，先读平台结果：追投用「只重新核查未核清任务」，调控或清理须回原列表核实预算、删除或标签结果。没有可核实的结果时会暂停。
 

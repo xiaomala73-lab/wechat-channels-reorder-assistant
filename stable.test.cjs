@@ -125,7 +125,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.19$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.20$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -134,7 +134,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.16$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.17$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -422,7 +422,7 @@ const additions = [
     ['1867205504686219', '1.5', 10],
     ['1861549677969523', '2.2', 10],
   ]],
-  ['1802095151281444', [['1832800495529143', '2.3', 1]]],
+  ['1802095151281444', [['1832800495529143', '2.3', 3]]],
 ];
 const accountsInOrder = [firstAccount, secondAccount, ...additions.map(([account]) => account)];
 const arkUrl = 'https://agent.oceanengine.com/agent/bidding/bidding-adv';
@@ -458,7 +458,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.16/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.17/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -731,16 +731,29 @@ test('the three product-only accounts keep the configured order and the assistan
   const applyGovernor = vm.runInNewContext(script.slice(governorStart, governorEnd) +
     '\nlock => { applyPlanDefaults(lock); return cfg.productRoi; };',
     { cfg: {}, state: {}, GM_setValue() {}, CFG_KEY: '' });
-  const chaseStart = script.indexOf('function chasePlanDefaults(');
-  const chaseEnd = script.indexOf('async function captureCurrent(', chaseStart);
-  const chaseDefaults = vm.runInNewContext(script.slice(chaseStart, chaseEnd) + '\nchasePlanDefaults;');
+  const chaseDefaults = [script, androidScript].map(bundle => {
+    const start = bundle.indexOf('function chasePlanDefaults(');
+    const end = bundle.indexOf('async function captureCurrent(', start);
+    assert.match(bundle, /chasePlanDefaults\(current\.planId, current\.accountId\)/);
+    return vm.runInNewContext(bundle.slice(start, end) + '\nchasePlanDefaults;');
+  });
   for (const [accountId, plans] of additions) {
     const steps = run.steps.filter(step => step.accountId === accountId);
     assert.deepEqual(Array.from(steps, ({ kind, planId }) => kind + (planId ? ':' + planId : '')),
       ['enter', ...plans.flatMap(([id]) => ['gov:' + id, 'chase:' + id]), 'finish']);
     for (const [planId, roi, groupSize] of plans) {
       assert.equal(applyGovernor({ accountId, planId, kind: 'product' }), roi);
-      assert.equal(chaseDefaults(planId).roiGroupSize, groupSize);
+      for (const defaults of chaseDefaults) {
+        const config = defaults(planId, accountId);
+        assert.equal(config.roiGroupSize, groupSize);
+        if (accountId === '1802095151281444') {
+          assert.equal(config.dateGroupSize, 3);
+          assert.equal(config.tailMin, 1);
+          assert.equal(defaults(planId, firstAccount).roiGroupSize, 1);
+          assert.equal(defaults('another-plan', accountId).roiGroupSize, 3);
+          assert.equal(defaults('another-plan', accountId).tailMin, 3);
+        }
+      }
     }
   }
 });

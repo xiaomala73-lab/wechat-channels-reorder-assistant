@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频号标准订单逐单加热助手
 // @namespace    local.channels.standard-order-reorder
-// @version      0.2.16
+// @version      0.2.17
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @description  短视频与直播标准订单逐单追投，支持批量预算与成交/ROI出价、名称库、扫码与免验证提交
@@ -19,6 +19,7 @@
   const ROOT = 'channels-standard-reorder-assistant';
   if (window.top !== window.self || document.getElementById(ROOT)) return;
 
+  const REFRESH_EVERY = 10;
   const TAB_KEY = ROOT + ':tab';
   const NAME_LIBRARY_KEY = ROOT + ':name-library:v1';
   // 仅用于首次迁移旧版默认清单，后续由独立名称库保存。
@@ -49,7 +50,8 @@
     names: '', roiMinimum: '', matches: [], choices: {}, edits: {}, batchBudget: '', batchBidMode: 'keep', batchBid: '', batchDirty: false, settingsExpanded: true, queue: [], index: 0,
     stage: 'idle', account: '', scanComplete: false, pageCount: 0, lastSourcePage: 0,
     detailUrl: '', reviewUrl: '', returningAt: 0, openingAt: 0, reviewAmount: null,
-    approvedQueueKey: '', pausedFrom: '', currentError: '', logs: []
+    approvedQueueKey: '', pausedFrom: '', currentError: '', logs: [],
+    completedSinceRefresh: 0, refreshCheckpoint: null
   }, stored && typeof stored === 'object' ? stored : {});
   if (!state.names) state.names = defaultNames;
   // 兼容旧版已超时/刷新中断的提交，禁止把原表单重新当作未提交订单。
@@ -59,6 +61,7 @@
   }
   let open = false;
   let busy = false;
+  let reloadRequested = false;
   let scanCancel = false;
   let appliedOrderDate = null;
   let namesDraft = typeof state.namesDraft === 'string' ? state.namesDraft : state.names;
@@ -657,6 +660,7 @@
         return;
       }
       state.queue = queue; state.index = 0; state.stage = 'locating'; state.settingsExpanded = false;
+      state.completedSinceRefresh = 0; state.refreshCheckpoint = null;
       state.detailUrl = ''; state.reviewUrl = ''; state.reviewAmount = null;
       state.approvedQueueKey = queueApprovalKey(); state.currentError = '';
       log('已核对并授权本轮 ' + queue.length + ' 单自动提交及免验证支付；追投预算合计 ¥' + queue.reduce((sum,x)=>sum+targetBudget(x),0).toFixed(2));
@@ -1064,6 +1068,47 @@
     await waitUntil(() => onList(), '返回标准订单列表', 20000);
     finishCurrent('paid', state.detailUrl);
   }
+  function refreshAfterCompletedOrders() {
+    if (state.completedSinceRefresh < REFRESH_EVERY) return;
+    if (!tabId || !onList()) throw new Error('定期刷新前未确认原标签页和标准订单列表');
+    ensureAccount();
+    const resumeStage = state.stage;
+    if (resumeStage !== 'complete' && (!batchApprovalActive() || currentItem()?.result !== 'pending')) {
+      throw new Error('定期刷新前队列或本轮授权发生变化，请核对剩余订单');
+    }
+    state.refreshCheckpoint = {
+      index: state.index, account: state.account, queueKey: queueApprovalKey(), resumeStage
+    };
+    state.stage = 'refreshing';
+    log('已完成 ' + REFRESH_EVERY + ' 笔追投，保存进度并刷新网页；加载后自动继续');
+    reloadRequested = true;
+    location.reload();
+  }
+
+  async function continueAfterRefresh() {
+    const checkpoint = state.refreshCheckpoint;
+    if (!checkpoint || checkpoint.index !== state.index || checkpoint.account !== state.account ||
+        checkpoint.queueKey !== queueApprovalKey() ||
+        !['locating','complete'].includes(checkpoint.resumeStage)) {
+      throw new Error('刷新后的队列进度与保存记录不一致，请核对');
+    }
+    if (checkpoint.resumeStage === 'locating' &&
+        (!batchApprovalActive() || currentItem()?.result !== 'pending' || currentItem().submittedAt)) {
+      throw new Error('刷新后的本轮授权或下一单状态发生变化，请核对');
+    }
+    await waitUntil(() => {
+      if (!onList() || !accountName()) return false;
+      ensureAccount();
+      return hasStandardOrderTable() && pageNumber() > 0 &&
+        (checkpoint.resumeStage === 'complete' || hasStandardOrderRows());
+    }, '刷新后标准订单列表与账户加载', 45000);
+    state.completedSinceRefresh = 0;
+    state.refreshCheckpoint = null;
+    state.stage = checkpoint.resumeStage;
+    log(state.stage === 'complete' ? '网页刷新完成，本轮队列已全部完成' :
+      '网页刷新完成，自动继续第 ' + (state.index + 1) + ' 笔追投');
+  }
+
   function finishCurrent(result, detailUrl = '', newOrderId = '') {
     const item = currentItem();
     if (!item || item.result !== 'pending') throw new Error('当前队列项不是待处理订单');
@@ -1073,15 +1118,20 @@
     state.detailUrl = ''; state.reviewUrl = ''; state.reviewAmount = null;
     state.stage = state.index >= state.queue.length ? 'complete' : 'locating';
     if (state.stage === 'complete') state.approvedQueueKey = '';
+    if (result === 'paid' || result === 'paid_manual') {
+      state.completedSinceRefresh = (Number.isSafeInteger(state.completedSinceRefresh) ? state.completedSinceRefresh : 0) + 1;
+    }
     log((result === 'paid_manual' ? '已人工确认付款：' : '已核对并完成：') + targetName(item) + '（来源 ' + item.id + '）');
     if (state.stage !== 'complete' && batchApprovalActive()) log('整批授权继续有效，下一单无需再次确认');
     save();
+    if (result === 'paid' || result === 'paid_manual') refreshAfterCompletedOrders();
   }
   async function tick() {
-    if (busy || !tabId) return;
-    if (!['locating','opening','review','await_result','await_payment','verifying_payment','returning'].includes(state.stage)) return;
+    if (busy || !tabId || reloadRequested) return;
+    if (!['locating','opening','review','await_result','await_payment','verifying_payment','returning','refreshing'].includes(state.stage)) return;
     busy = true;
     try {
+      if (state.stage === 'refreshing') await continueAfterRefresh();
       if (state.stage === 'locating') await locateAndOpen();
       if (state.stage === 'opening') {
         const info = reviewInfo();
@@ -1191,13 +1241,14 @@
     } catch (error) { log('无法人工确认：' + error.message); }
   }
   function reset() {
-    if (busy || ['submitting','await_result','await_payment','verifying_payment','returning'].includes(state.stage)) {
+    if (busy || ['submitting','await_result','await_payment','verifying_payment','returning','refreshing'].includes(state.stage)) {
       log('存在待核实的提交或支付，不能清空队列'); return;
     }
     if (state.stage === 'needs_review' && !window.confirm('当前订单结果不明。请先在平台人工核对，确认不会重复下单后再清空队列。是否继续？')) return;
     state.queue = []; state.index = 0; state.stage = 'idle'; state.matches = [];
     state.choices = {}; state.edits = {}; state.scanComplete = false; state.currentError = '';
     state.approvedQueueKey = '';
+    state.completedSinceRefresh = 0; state.refreshCheckpoint = null;
     log('已清空队列；可重新扫描');
   }
 
@@ -1238,8 +1289,8 @@
     if (item?.submittedAt && ['await_result','await_payment','needs_review','paused'].includes(state.stage)) {
       action += '<div class="hint">如已付款但未识别，请先在平台核对新订单名称、预算及付款状态，返回标准订单列表后人工确认。此操作会跳过本单的自动核验。</div><div class="row"><button class="btn" id="manualPaid">已人工核实付款，完成本单</button></div>';
     }
-    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.16 · 首笔同名订单决定 ROI 入选 · 来源 ID 定位 · 扫码 / 免验证支付</small></div><button id="min" title="最小化">−</button></div><div class="body">
-      <div class="card"><div class="title">账户与进度</div><div class="muted">${esc(state.account || accountName() || '尚未锁定账户')}</div><div class="status">${esc({idle:'等待查找来源订单',scanning:'正在扫描第 '+state.pageCount+' 页',ready:filtering ? (selectedCount ? '已预选当天符合条件的订单，请核对' : '当天没有订单符合筛选条件') : '已预选各名称最靠前的订单，请核对',locating:'正在定位来源订单',awaiting_consent:'等待核对本轮剩余订单',opening:'正在打开“再来一单”',review:approvedFor(item) ? '正在核对新单并自动提交' : '等待核对本单并提交',submitting:'已点击提交，正在核实平台结果',await_result:'已提交，持续等待支付结果',await_payment:'等待你扫码支付',verifying_payment:'支付后核对并返回列表',returning:'正在返回标准订单列表',needs_review:'已暂停，需核对当前结果',paused:'已暂停',complete:'队列全部完成'}[state.stage] || state.stage)}</div>${item ? `<div class="hint">新单：${esc(targetName(item))} · 追投预算 ¥${esc(targetBudget(item))}<br>来源：${esc(item.name)} · ${esc(item.id)} · 原预算 ¥${esc(item.budget)}<br>${esc(bidSummary(item))}${state.reviewAmount != null ? ' · 本单需支付 ¥'+esc(state.reviewAmount) : ''}</div>` : ''}${action}</div>
+    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.17 · 首笔同名订单决定 ROI 入选 · 来源 ID 定位 · 扫码 / 免验证支付</small></div><button id="min" title="最小化">−</button></div><div class="body">
+      <div class="card"><div class="title">账户与进度</div><div class="muted">${esc(state.account || accountName() || '尚未锁定账户')}</div><div class="status">${esc({idle:'等待查找来源订单',scanning:'正在扫描第 '+state.pageCount+' 页',ready:filtering ? (selectedCount ? '已预选当天符合条件的订单，请核对' : '当天没有订单符合筛选条件') : '已预选各名称最靠前的订单，请核对',locating:'正在定位来源订单',awaiting_consent:'等待核对本轮剩余订单',opening:'正在打开“再来一单”',review:approvedFor(item) ? '正在核对新单并自动提交' : '等待核对本单并提交',submitting:'已点击提交，正在核实平台结果',await_result:'已提交，持续等待支付结果',await_payment:'等待你扫码支付',verifying_payment:'支付后核对并返回列表',returning:'正在返回标准订单列表',refreshing:'每 10 笔自动刷新，加载后继续',needs_review:'已暂停，需核对当前结果',paused:'已暂停',complete:'队列全部完成'}[state.stage] || state.stage)}</div>${item ? `<div class="hint">新单：${esc(targetName(item))} · 追投预算 ¥${esc(targetBudget(item))}<br>来源：${esc(item.name)} · ${esc(item.id)} · 原预算 ¥${esc(item.budget)}<br>${esc(bidSummary(item))}${state.reviewAmount != null ? ' · 本单需支付 ¥'+esc(state.reviewAmount) : ''}</div>` : ''}${action}</div>
       <div class="card"><button id="toggleSettings" class="settingsToggle">${expanded ? '收起设置' : '展开设置'}</button><div class="title">来源订单与新单设置</div>${!expanded ? `<div class="settingsSummary">${state.queue.length ? '本轮已锁定 '+state.queue.length+' 单，新名称和追投预算可在下方队列查看。' : '展开后扫描订单、编辑新名称和追投预算。'}</div>` : ''}<div style="display:${expanded ? 'block' : 'none'};clear:both"><div class="muted">每行一个完整名称。本次清单可临时删改，需要完整清单时点击“从名称库恢复”；长期增删请进入“管理名称库”并保存。首次扫描从第一页找齐，执行时优先按记录页码和来源 ID 定位。</div><textarea id="names" placeholder="增香液-12&#10;增香液-13&#10;增香液-14" ${namesEditable?'':'disabled'}>${esc(namesDraft)}</textarea><div class="row"><button class="btn" id="restoreLibraryNames" ${namesEditable?'':'disabled'}>从名称库恢复</button><button class="btn" id="toggleNameLibrary" ${namesEditable?'':'disabled'}>${nameLibraryOpen?'收起名称库':'管理名称库'}（${libraryCount}）</button></div><div class="row"><button class="btn" id="saveDefaultNames" ${namesEditable?'':'disabled'}>当前清单加入名称库</button><button class="btn" id="scan" ${namesEditable?'':'disabled'}>扫描订单</button>${state.stage === 'scanning' ? '<button class="btn danger" id="cancelScan">停止扫描</button>' : ''}</div>${nameLibraryEditor}<label>最低直接成交 ROI<input id="roiMinimum" type="text" inputmode="decimal" value="${esc(state.roiMinimum)}" placeholder="例如 2.0，留空按名称扫描" ${busy || !canScan ? 'disabled' : '' }></label><div class="muted">填写后，仅查今天创建的订单。按列表顺序，每个名称只检查第一笔；第一笔必须消耗完成且直接成交 ROI 达标，后续同名订单不能替代。</div>${state.matches.length || state.scanComplete ? `<div class="muted" style="margin:8px 0">已扫描 ${state.pageCount} 页，找到 ${state.matches.length}/${names.length} 个名称</div>${batchEditor}<div class="list">${selected}</div>${state.stage === 'ready' && selectedCount ? `<div class="hint">请核对本轮 ${selectedCount} 单的来源编号、新订单名称、追投预算、投放目标和出价。<span id="targetTotal">${totalBudget == null ? '请检查新名称、预算及目标出价' : '追投预算合计 ¥' + totalBudget.toFixed(2)}</span>。点击开始表示你已阅读并同意《微信视频号企业账号加热功能服务协议》及页面显示的《成本保障规则》（如有）；授权助手逐单核实新单金额、勾选协议并提交及支付。平台要求扫码时等待你扫码；显示“免验证提交”时直接提交付款，核对成功后继续下一单。</div>` : ''}<div class="row"><button class="btn primary" id="start" ${busy || state.stage !== 'ready' || !selectedCount ? 'disabled' : ''}>已核对并同意协议，授权本轮提交及支付</button></div>` : ''}</div>
       </div><div class="card"><div class="title">逐单队列</div>${queue || '<div class="muted">尚未选择来源订单</div>'}<div class="row"><button class="btn danger" id="pause" ${!['locating','awaiting_consent','opening','review','await_result','await_payment'].includes(state.stage) ? 'disabled' : ''}>暂停</button><button class="btn" id="reset">清空队列</button></div></div>
       <div class="card"><div class="title">执行记录</div><div class="log">${esc(state.logs.slice(-35).join('\n') || '尚无记录')}</div><div class="row"><button class="btn" id="copy">复制记录</button></div></div>

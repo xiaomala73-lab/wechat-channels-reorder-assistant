@@ -4,9 +4,9 @@
 
 ## 安装与订阅
 
-**Windows 正式版安装入口** · [千川总控 v0.2.20（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.21（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**Android 安装入口** · [千川总控 v0.2.17（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+**Android 安装入口** · [千川总控 v0.2.18（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
 安卓 Firefox 安装 [Tampermonkey 扩展](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)，再打开安卓版安装地址。方舟和千川使用「桌面版网站」。登录后从方舟先跑演练，运行时保持浏览器前台并保留启动页。安卓 v0.2.14 每户完成后，由当前工作标签页经方舟直接进入下一户，原运行进度随之保留。方舟跳转失败或超时时，可回启动页点「继续打开账户」。 [Firefox 桌面版网站说明](https://support.mozilla.org/en-US/kb/how-do-i-change-desktop-view-firefox-android)
 
@@ -16,7 +16,7 @@ Windows v0.2.18 和安卓 v0.2.15 在导航阶段遇到千川普通弹窗时，�
 
 Windows v0.2.19 和安卓 v0.2.16 的商品低 ROI 删除使用本轮预览中的任务 ID 清单。指标变化后仍按原清单执行，原页找不到的任务记为跳过。
 
-Windows v0.2.20 和安卓 v0.2.17 将千川户 1802095151281444 在总控中的默认追投分组设为每组 3 条视频。
+Windows v0.2.20 和安卓 v0.2.17 将千川户 1802095151281444 在总控中的默认追投分组设为每组 3 条视频。独立素材追投 Windows v0.5.3 基于 v0.5.2 同步该账户默认值，ROI 和日期模式都适用；更新后刷新千川页面并锁定计划生效。
 
 Windows v0.2.12 在核对一键调速时清除列表记住的旧任务名搜索，再按原任务名、预算和时长确认。报告显示任务 ID 和平台状态。
 
@@ -53,7 +53,7 @@ Windows 正式运行时，直播调速首轮从计划行的「一键调速 +」�
 | 千川总控 | [v0.2.0](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-windows.user.js) | — |
 | 直播定时调速 | [v1.3.1](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.15](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.2.1](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
-| 素材追投 | [v0.5.2](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.46](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
+| 素材追投 | [v0.5.3](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.46](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
 
 | 视频号助手 | 安装与订阅 |

@@ -3,8 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.20';
-const androidVersion = '0.2.17';
+const windowsVersion = '0.2.21';
+const androidVersion = '0.2.18';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -27,7 +27,7 @@ const additionalAccounts = [
 const scripts = [
   ['speed', 'qianchuan-live-speed-windows', '1.3.1', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
-  ['chase', 'qianchuan-chase-windows', '0.5.2', 'autoRunSummary', 'qc-chase-helper-root'],
+  ['chase', 'qianchuan-chase-windows', '0.5.3', 'autoRunSummary', 'qc-chase-helper-root'],
 ];
 
 const androidPanelCss = `
@@ -735,13 +735,6 @@ async function waitForChaseMaterials() {
 }
 
 function adaptChaseHelper(text) {
-  text = replaceOnce(text, '  function chasePlanDefaults(planId) {', '  function chasePlanDefaults(planId, accountId) {');
-  text = replaceOnce(text, '    return { maxGroups: 20, roiGroupSize: size || 10, dateGroupSize: size || 20, tailMin: size || 5 };',
-    "    const groupSize = accountId === '1802095151281444' ? 3 : size;\n" +
-    '    return { maxGroups: 20, roiGroupSize: groupSize || 10, dateGroupSize: groupSize || 20,\n' +
-    '      tailMin: Math.min(size || 5, groupSize || 5) };');
-  text = replaceOnce(text, 'Object.assign(state.config, chasePlanDefaults(current.planId));',
-    'Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId));');
   text = replaceRange(text, '  async function dismissKnownPromo() {', '  async function safeClick(',
     "  async function dismissKnownPromo() {\n" +
     "    const promo = Array.from(document.querySelectorAll('.tools-vmok-plugin-modal__wrap')).find(el =>\n" +

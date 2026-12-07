@@ -49,6 +49,21 @@ for (const file of inRepo ? rootNames : workspaceNames) {
     assert.equal(state.config.roiGroupSize, 1);
     assert.equal(state.config.budget, 100);
     assert.equal(state.config.bid, 10.5);
+    if (file === 'qianchuan-chase-windows.user.js') {
+      await lock('1832800495529143', 'product', '1802095151281444');
+      assert.equal(state.config.roiGroupSize, 3);
+      assert.equal(state.config.dateGroupSize, 3);
+      assert.equal(state.config.tailMin, 1);
+      state.config.roiGroupSize = 4;
+      await lock('1832800495529143', 'product', '1802095151281444');
+      assert.equal(state.config.roiGroupSize, 4);
+      await lock('another-plan', 'product', '1802095151281444');
+      assert.equal(state.config.roiGroupSize, 3);
+      assert.equal(state.config.dateGroupSize, 3);
+      assert.equal(state.config.tailMin, 3);
+      await lock('1832800495529143', 'product', 'another-account');
+      assert.equal(state.config.roiGroupSize, 1);
+    }
     assert.equal(await lock('1837421927864619', 'live', 'different account'), 1);
   });
 }

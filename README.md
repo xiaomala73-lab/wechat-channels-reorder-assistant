@@ -1,8 +1,8 @@
 # 千川与视频号油猴脚本
 
-**千川总控 v0.2.20（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**千川总控 v0.2.22（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**千川总控 v0.2.17（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/main/qianchuan-orchestrator-stable-android.user.js)
+**千川总控 v0.2.19（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/main/qianchuan-orchestrator-stable-android.user.js)
 
 所有脚本都在仓库根目录。用装有 Tampermonkey 的浏览器打开下方链接，即可安装对应版本。
 
@@ -10,7 +10,7 @@
 
 | 千川助手 | Windows | 安卓 |
 | --- | --- | --- |
-| 直播定时调速 | [v1.2.11](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-windows.user.js) | [v1.2.15](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
+| 直播定时调速 | [v1.3.2](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.15](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.1.19](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
 | 素材追投 | [v0.5.3](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.47](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
@@ -26,6 +26,8 @@
 素材追投首次锁定或切换直播计划时，计划 `1837421927864619` 的 ROI 阈值默认为 1，计划 `1832698106712151` 默认为 2。
 
 素材追投助手默认将直播计划的性别定向设为「女」。直播定时调速助手默认单次预算 200 元、调控时长 2 小时、续投间隔 2 小时、计划当日上限 1600 元；旧配置中的非空自定义值继续保留。
+
+直播定时调速 Windows v1.3.2 兼容千川计划 ID 的中文和英文冒号及空格变化，修复已打开调控页仍等待超时的问题；同一修复已同步至 Windows 总控 v0.2.22 和安卓总控 v0.2.19。
 
 直播定时调速的「本机接管并核对今日任务」会核对千川列表中的待确认提交。旧标签页仍显示「正在提交」时，若今日列表中找到唯一匹配的任务，可按平台任务的创建时间恢复倒计时。
 

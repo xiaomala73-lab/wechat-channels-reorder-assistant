@@ -6,9 +6,9 @@
 
 直播定时调速 Windows v1.3.2 兼容千川计划 ID 的中文和英文冒号及空格变化，并继续完整核对计划 ID。该修复已同步至 Windows 总控 v0.2.22 和安卓总控 v0.2.19。
 
-**Windows 正式版安装入口** · [千川总控 v0.2.22（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.23（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**Android 安装入口** · [千川总控 v0.2.19（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+**Android 安装入口** · [千川总控 v0.2.20（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
 安卓 Firefox 安装 [Tampermonkey 扩展](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)，再打开安卓版安装地址。方舟和千川使用「桌面版网站」。登录后从方舟先跑演练，运行时保持浏览器前台并保留启动页。安卓 v0.2.14 每户完成后，由当前工作标签页经方舟直接进入下一户，原运行进度随之保留。方舟跳转失败或超时时，可回启动页点「继续打开账户」。 [Firefox 桌面版网站说明](https://support.mozilla.org/en-US/kb/how-do-i-change-desktop-view-firefox-android)
 
@@ -23,6 +23,8 @@ Windows v0.2.20 和安卓 v0.2.17 将千川户 1802095151281444 在总控中的�
 Windows v0.2.12 在核对一键调速时清除列表记住的旧任务名搜索，再按原任务名、预算和时长确认。报告显示任务 ID 和平台状态。
 
 Windows v0.2.13 在直播追加预算时，如果编辑弹层超时且本轮没有待核对提交，会刷新一次，再继续原轮次的剩余任务。
+
+Windows v0.2.23 和安卓 v0.2.20 追加直播追投预算前，先将原任务的预算单元格滚到可见范围，重新定位同一任务的编辑按钮后再打开编辑框。
 
 Windows v0.2.14 在商品素材追投提交成功、任务列表暂显 0 条视频时，等待同步后刷新一次，按原任务 ID 核对。核查通过后自动继续，核查未通过时保留断点。
 

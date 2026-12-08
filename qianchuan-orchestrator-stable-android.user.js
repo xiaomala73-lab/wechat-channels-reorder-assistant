@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.19
+// @version      0.2.20
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.19';
+  const VERSION = '0.2.20';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -2972,25 +2972,83 @@
           const confirm = one(Array.from(box.querySelectorAll('button')).filter(b => text(b) === '确定'), '预算确定按钮');
           return { input, box, cancel, confirm };
         }
+        function budgetAnchorInView(element) {
+          if (!visible(element)) return null;
+          const rect = element.getBoundingClientRect();
+          const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+          const viewport = window.visualViewport;
+          const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+          if (x < left || y < top || x >= left + (viewport?.width || window.innerWidth) ||
+              y >= top + (viewport?.height || window.innerHeight)) return null;
+          const clips = /^(?:auto|scroll|hidden|clip|overlay)$/;
+          for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+            const { overflowX, overflowY } = getComputedStyle(parent);
+            if (!clips.test(overflowX) && !clips.test(overflowY)) continue;
+            const bounds = parent.getBoundingClientRect();
+            if ((clips.test(overflowX) && (x < bounds.left || x >= bounds.right)) ||
+                (clips.test(overflowY) && (y < bounds.top || y >= bounds.bottom))) return null;
+          }
+          return { clientX: x, clientY: y };
+        }
+
+        function budgetCellForTask(p, old) {
+          const table = taskTable();
+          const fresh = checkpointRows(p, table).get(old.id);
+          if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) {
+            throw new Error('任务 ' + old.id + ' 已变化，未打开预算编辑框');
+          }
+          const cell = fresh.row.querySelectorAll(':scope > td')[table.column['调控预算(元)']];
+          if (!cell) throw new Error('未找到任务 ' + old.id + ' 的预算单元格');
+          return cell;
+        }
+
+        async function openBudgetEditor(p, old) {
+          const iconSelector = 'iconpark-icon[name="oc-icon-light-edit"]';
+          const scrollOptions = { behavior: 'instant', block: 'center', inline: 'center' };
+          let positioned = null, hovered = null;
+          phase('滚动定位任务 ' + old.id + ' 的预算');
+          const icon = await wait(() => {
+            let cell;
+            try { cell = budgetCellForTask(p, old); }
+            catch (error) {
+              if (error.message === '任务数据仍在加载') return null;
+              throw error;
+            }
+            if (positioned !== cell) {
+              positioned = cell;
+              cell.scrollIntoView(scrollOptions);
+            }
+            const point = budgetAnchorInView(cell);
+            if (!point) return null;
+            if (hovered !== cell) {
+              hovered = cell;
+              const targets = [cell, cell.querySelector('.main-vmok-plugin-oc-promotion-data-card'),
+                cell.querySelector('.main-vmok-plugin-oc-promotion-data-group-title')].filter(Boolean);
+              for (const target of targets) {
+                target.dispatchEvent(new MouseEvent('mouseover', { ...point, bubbles: true }));
+                target.dispatchEvent(new MouseEvent('mouseenter', { ...point, bubbles: false }));
+                target.dispatchEvent(new MouseEvent('mousemove', { ...point, bubbles: true }));
+              }
+            }
+            const buttons = Array.from(cell.querySelectorAll(iconSelector)).filter(budgetAnchorInView);
+            if (buttons.length > 1) throw new Error('任务 ' + old.id + ' 的预算编辑按钮出现多个');
+            return buttons[0] || null;
+          }, '任务 ' + old.id + ' 的预算位置及编辑按钮', 8000);
+          if (state.stop) throw new Error('用户已停止；未打开任务 ' + old.id + ' 的预算编辑框');
+          const cell = budgetCellForTask(p, old);
+          if (cell !== positioned || !cell.contains(icon) || !budgetAnchorInView(icon)) {
+            throw new Error('任务 ' + old.id + ' 的预算编辑按钮已变化，未打开编辑框');
+          }
+          icon.click();
+          return await wait(() => { try { return budgetPopover(); } catch (_) { return null; } },
+            '预算编辑弹层', 8000);
+        }
+
         async function addBudget(p) {
           let count = 0;
           for (const old of p.targets) {
             if (state.stop) throw new Error('用户已停止；已完成 ' + count + ' 条');
-            const fresh = taskById(old.id);
-            if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) throw new Error('任务 ' + old.id + ' 已变化；已完成 ' + count + ' 条');
-            const cell = fresh.row.querySelectorAll(':scope > td')[taskTable().column['调控预算(元)']];
-            const hoverTargets = [cell, cell.querySelector('.main-vmok-plugin-oc-promotion-data-card'),
-              cell.querySelector('.main-vmok-plugin-oc-promotion-data-group-title')].filter(Boolean);
-            for (const target of hoverTargets) {
-              target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-              target.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
-              target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-            }
-            const icon = await wait(() => cell.querySelector('iconpark-icon[name="oc-icon-light-edit"]'),
-              '预算编辑按钮；请将鼠标移到该任务的预算金额上后重试', 3000);
-            icon.click();
-            const pop = await wait(() => { try { return budgetPopover(); } catch (_) { return null; } },
-              '预算编辑弹层', 8000);
+            const pop = await openBudgetEditor(p, old);
             let submitted = false;
             try {
               const current = parseMoney(pop.input.value);

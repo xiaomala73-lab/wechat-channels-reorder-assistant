@@ -125,7 +125,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.22$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.23$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -134,7 +134,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.19$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.20$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -314,6 +314,64 @@ test('Windows speed clears a retained task-name filter with the drawer’s own c
   assert.equal(calls.length, 4);
 });
 
+for (const [platform, bundle] of [['Windows', script], ['Android', androidScript]]) {
+  test(platform + ' scrolls the exact budget cell into the nested viewport and uses the refreshed row', async () => {
+    const start = bundle.indexOf('function budgetAnchorInView(');
+    const end = bundle.indexOf('async function addBudget(', start);
+    const events = [];
+    const old = { id: 'task-2', budget: 20000 };
+    const plan = { scope: 'original', params: {} };
+    const scroller = { getBoundingClientRect: () => ({ left: 0, right: 600, top: 100, bottom: 300 }) };
+    const makeCell = (name, afterScroll) => {
+      let top = 450;
+      const bounds = () => ({ left: 250, right: 350, top, bottom: top + 24 });
+      const icon = { getBoundingClientRect: bounds, click: () => events.push('click ' + name) };
+      const cell = {
+        parentElement: scroller, getBoundingClientRect: bounds,
+        contains: el => el === icon, querySelector: () => null, querySelectorAll: () => [icon],
+        dispatchEvent: event => events.push(event.type + ' ' + name),
+        scrollIntoView(options) {
+          assert.equal(options.block, 'center');
+          events.push('scroll ' + name);
+          afterScroll(() => { top = 160; });
+        },
+      };
+      icon.parentElement = cell;
+      return cell;
+    };
+    const next = makeCell('refreshed', reveal => reveal());
+    let cell = makeCell('initial', () => { cell = next; });
+    let changed = false;
+    const popover = { input: {} };
+    const open = vm.runInNewContext(bundle.slice(start, end) + 'openBudgetEditor;', {
+      phase() {}, state: { stop: false }, document: { body: {} },
+      window: { visualViewport: { width: 800, height: 700 } },
+      visible: el => !!el,
+      getComputedStyle: el => el === scroller ? { overflowX: 'auto', overflowY: 'auto' } : {},
+      taskTable: () => ({ column: { '调控预算(元)': 1 } }),
+      checkpointRows: expected => {
+        assert.equal(expected.scope, 'original');
+        return new Map([[old.id, { ...old, row: { querySelectorAll: () => [null, cell] } }]]);
+      },
+      sameValues: () => !changed, eligible: () => true, budgetPopover: () => popover,
+      MouseEvent: class { constructor(type) { this.type = type; } },
+      async wait(predicate) {
+        for (let attempts = 0; attempts < 4; attempts++) {
+          const result = predicate();
+          if (result) return result;
+        }
+        assert.fail('editor should be available in the simulated viewport');
+      },
+    });
+    assert.equal(await open(plan, old), popover);
+    assert.deepEqual(events, ['scroll initial', 'scroll refreshed', 'mouseover refreshed',
+      'mouseenter refreshed', 'mousemove refreshed', 'click refreshed']);
+    changed = true;
+    await assert.rejects(open(plan, old), /已变化，未打开预算编辑框/);
+    assert.equal(events.at(-1), 'click refreshed');
+  });
+}
+
 test('Windows refreshes one unsubmitted budget editor timeout and keeps the same checkpoint', async () => {
   const from = script.indexOf('async function runWindowsGovernorWrite(');
   const to = script.indexOf('  const STEPS = {', from);
@@ -458,7 +516,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.19/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.20/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });

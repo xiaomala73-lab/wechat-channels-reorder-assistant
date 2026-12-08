@@ -3,8 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.22';
-const androidVersion = '0.2.19';
+const windowsVersion = '0.2.23';
+const androidVersion = '0.2.20';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -630,7 +630,88 @@ function adaptGovernorHelper(text) {
     'return { d, rows, column, roiLabels, page, size, empty };');
   text = replaceOnce(text, 'function taskTotal(table) {',
     'function taskTotal(table) {\n      if (table.empty) return 0;');
-  return adaptProductGovernor(text);
+  return adaptBudgetGovernor(adaptProductGovernor(text));
+}
+
+function budgetAnchorInView(element) {
+  if (!visible(element)) return null;
+  const rect = element.getBoundingClientRect();
+  const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+  if (x < left || y < top || x >= left + (viewport?.width || window.innerWidth) ||
+      y >= top + (viewport?.height || window.innerHeight)) return null;
+  const clips = /^(?:auto|scroll|hidden|clip|overlay)$/;
+  for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(parent);
+    if (!clips.test(overflowX) && !clips.test(overflowY)) continue;
+    const bounds = parent.getBoundingClientRect();
+    if ((clips.test(overflowX) && (x < bounds.left || x >= bounds.right)) ||
+        (clips.test(overflowY) && (y < bounds.top || y >= bounds.bottom))) return null;
+  }
+  return { clientX: x, clientY: y };
+}
+
+function budgetCellForTask(p, old) {
+  const table = taskTable();
+  const fresh = checkpointRows(p, table).get(old.id);
+  if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) {
+    throw new Error('任务 ' + old.id + ' 已变化，未打开预算编辑框');
+  }
+  const cell = fresh.row.querySelectorAll(':scope > td')[table.column['调控预算(元)']];
+  if (!cell) throw new Error('未找到任务 ' + old.id + ' 的预算单元格');
+  return cell;
+}
+
+async function openBudgetEditor(p, old) {
+  const iconSelector = 'iconpark-icon[name="oc-icon-light-edit"]';
+  const scrollOptions = { behavior: 'instant', block: 'center', inline: 'center' };
+  let positioned = null, hovered = null;
+  phase('滚动定位任务 ' + old.id + ' 的预算');
+  const icon = await wait(() => {
+    let cell;
+    try { cell = budgetCellForTask(p, old); }
+    catch (error) {
+      if (error.message === '任务数据仍在加载') return null;
+      throw error;
+    }
+    if (positioned !== cell) {
+      positioned = cell;
+      cell.scrollIntoView(scrollOptions);
+    }
+    const point = budgetAnchorInView(cell);
+    if (!point) return null;
+    if (hovered !== cell) {
+      hovered = cell;
+      const targets = [cell, cell.querySelector('.main-vmok-plugin-oc-promotion-data-card'),
+        cell.querySelector('.main-vmok-plugin-oc-promotion-data-group-title')].filter(Boolean);
+      for (const target of targets) {
+        target.dispatchEvent(new MouseEvent('mouseover', { ...point, bubbles: true }));
+        target.dispatchEvent(new MouseEvent('mouseenter', { ...point, bubbles: false }));
+        target.dispatchEvent(new MouseEvent('mousemove', { ...point, bubbles: true }));
+      }
+    }
+    const buttons = Array.from(cell.querySelectorAll(iconSelector)).filter(budgetAnchorInView);
+    if (buttons.length > 1) throw new Error('任务 ' + old.id + ' 的预算编辑按钮出现多个');
+    return buttons[0] || null;
+  }, '任务 ' + old.id + ' 的预算位置及编辑按钮', 8000);
+  if (state.stop) throw new Error('用户已停止；未打开任务 ' + old.id + ' 的预算编辑框');
+  const cell = budgetCellForTask(p, old);
+  if (cell !== positioned || !cell.contains(icon) || !budgetAnchorInView(icon)) {
+    throw new Error('任务 ' + old.id + ' 的预算编辑按钮已变化，未打开编辑框');
+  }
+  icon.click();
+  return await wait(() => { try { return budgetPopover(); } catch (_) { return null; } },
+    '预算编辑弹层', 8000);
+}
+
+function adaptBudgetGovernor(text) {
+  const helpers = [budgetAnchorInView, budgetCellForTask, openBudgetEditor]
+    .map(fn => fn.toString().split('\n').map(line => line ? '    ' + line : '').join('\n')).join('\n\n');
+  text = replaceOnce(text, '    async function addBudget(p) {', helpers + '\n\n    async function addBudget(p) {');
+  return replaceRange(text, "        const fresh = taskById(old.id);\n        if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) throw new Error('任务 '",
+    '        let submitted = false;\n        try {\n          const current = parseMoney(pop.input.value);',
+    '        const pop = await openBudgetEditor(p, old);\n');
 }
 
 function adaptProductGovernor(text) {

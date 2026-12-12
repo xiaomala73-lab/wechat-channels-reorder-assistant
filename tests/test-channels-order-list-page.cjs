@@ -39,6 +39,80 @@ const pager=element('',{querySelectorAll:selector=>selector.includes('active')?[
 assert.equal(pageApi({pager,rows:[dataRow]}).pageNumber(),2);
 // Keep using the platform's existing current-page marker when available.
 assert.equal(pageApi({direct:element('3'),rows:[dataRow]}).pageNumber(),3);
+// The jump-to input can contain page 1 while the old page is still showing.
+const jumpOnly=element('',{querySelector:()=>element('',{value:'1'})});
+assert.equal(pageApi({pager:jumpOnly,rows:[dataRow]}).pageNumber(),0);
+assert.equal(pageApi({direct:element('1',{width:0}),pager:jumpOnly,rows:[dataRow]}).pageNumber(),0);
 // Do not invent page 1 before any order rows have rendered.
 assert.equal(pageApi().pageNumber(),0);
 console.log('通过：单页无分页控件回退第1页、活动页码识别、原页码优先及空列表不误判。');
+
+const {test} = require('node:test');
+
+function filterApi(snapshots) {
+  let now = 0, startedAt = null, callback;
+  const day = '2026-12-12';
+  const snapshot = () => snapshots[Math.min(Math.floor((now - startedAt) / 250), snapshots.length - 1)];
+  const region = {classList:{contains:() => startedAt !== null && snapshot().loading}};
+  const table = {closest:() => region};
+  const button = element('筛选');
+  button.click = () => {
+    startedAt = now;
+    callback([{target:region}]);
+  };
+  const card = element('', {querySelector:() => element(), querySelectorAll:() => [button]});
+  class Clock extends Date { static now() { return now; } }
+  class Observer {
+    constructor(onChange) { callback = onChange; }
+    observe() {}
+    disconnect() {}
+  }
+  const c = {
+    Date:Clock, MutationObserver:Observer, getComputedStyle:() => ({display:'block',visibility:'visible'}),
+    document:{querySelectorAll:() => [card]},
+    day, table, snapshot, advance:() => {now += 250;}
+  };
+  vm.createContext(c);
+  vm.runInContext(`
+    const ORDER_LOADING = 'mp-table-fixed--loading';
+    let appliedOrderDate = null;
+    ${functions}
+    ensureAccount = () => {};
+    todayInShanghai = () => day;
+    onList = () => true;
+    dateInputs = () => [1,2].map(() => ({
+      value:day, isConnected:true, getBoundingClientRect:() => ({width:10,height:10})
+    }));
+    orderTable = () => table;
+    orderTotal = () => snapshot().total;
+    readRows = () => snapshot().ids.map(id => ({id}));
+    waitUntil = async (check, label) => {
+      for (let attempt=0; attempt<12; attempt++) {
+        const result = check();
+        if (result) return result;
+        advance();
+      }
+      throw Error(label + '等待超时');
+    };
+    globalThis.filter = () => applyTodayOrderFilter(day);
+  `, c);
+  return c.filter;
+}
+
+test('a transient zero count during the today filter is not returned as an empty list', async () => {
+  const filter = filterApi([
+    {loading:true,total:5,ids:['old']},
+    {loading:false,total:0,ids:[]},
+    {loading:false,total:2,ids:['a','b']}
+  ]);
+  assert.equal(await filter(), 2);
+});
+
+test('the today filter accepts a zero count once the empty list has settled', async () => {
+  const filter = filterApi([
+    {loading:true,total:5,ids:['old']},
+    {loading:false,total:0,ids:['old']},
+    {loading:false,total:0,ids:[]}
+  ]);
+  assert.equal(await filter(), 0);
+});

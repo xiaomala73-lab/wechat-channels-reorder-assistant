@@ -9,7 +9,7 @@ function environment(pages,startPage=1){
  const c={state,Date:Clock,URL,Number,console,scanCancel:false,location:{href:'https://channels.weixin.qq.com/promote/pages/platform/order-list?tab=standard'}};
  vm.createContext(c);vm.runInContext(functions+`\nrender=()=>{};
   globalThis.api={locateSourceOrder,stableOrderPage,scanPages,queueApprovalKey,approvedFor,parseRoi,selectedNames,
-   setup(mocks){onList=()=>true;ensureAccount=mocks.ensureAccount;pageNumber=mocks.pageNumber;maxPage=mocks.maxPage;
+   setup(mocks){onList=()=>true;orderTable=()=>null;ensureAccount=mocks.ensureAccount;pageNumber=mocks.pageNumber;maxPage=mocks.maxPage;
     readRows=mocks.readRows;gotoPage=mocks.gotoPage;waitUntil=mocks.waitUntil;save=mocks.save;log=mocks.log;},
    cancel(){scanCancel=true;}};`,c);
  c.api.setup({ensureAccount(){if(changedAccount)throw Error('账户已切换');},pageNumber:()=>page,maxPage:()=>pages.length,
@@ -57,6 +57,8 @@ const row=(id,name=id,budget=100)=>({id,name,budget,status:'已结束'});
  // Initial scan still starts from page 1, picks the foremost exact-name source, and stops when complete.
  e=environment([[row('fresh','A')],[row('old','A'),row('b','B')],[row('older','A')]],3);
  const found=new Map();await e.api.scanPages(['A','B'],found);assert.equal(found.get('A').id,'fresh');assert.deepEqual(e.jumps,[1,2]);
+ e=environment([[row('a','A')]]);
+ await assert.rejects(e.api.scanPages(['A','B'],new Map(),null,'',2),/未确认全部分页已扫描/);
  // ROI filter examines only the very first same-name order, not first qualifying order.
  const roiRow=(id,name,status,roi,spent)=>({...row(id,name),status,roi,spent,hasRoiColumn:true});
  for (const [first,second] of [

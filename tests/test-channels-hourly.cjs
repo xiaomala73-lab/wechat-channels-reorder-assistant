@@ -22,6 +22,7 @@ function environment(disk = new Map(), now = 1000, tab = 'tab') {
   class Clock extends Date { static now() { return controls.now; } }
   const context = {
     controls, tab, URL, Date:Clock, location:{href:listUrl},
+    document:{querySelector:() => controls.statusFilter ? {innerText:controls.statusFilter} : null},
     shadow:{getElementById:id => ({hourlyCountdown:clock, hourlyCountdownStatus:timingStatus})[id]},
     crypto:{randomUUID:() => 'run-' + controls.now},
     GM_getValue:(key, fallback) => disk.has(key) ? structuredClone(disk.get(key)) : fallback,
@@ -105,11 +106,31 @@ test('empty scan does not enqueue, and a stopped schedule stays off after refres
   await e.api.enableHourly();
   assert.equal(e.controls.scans, 1);
   assert.equal(e.api.state.queue.length, 0);
+  assert.match(e.api.state.lastHourlyScan.summary, /筛选结果为 0 笔，无分页可扫描/);
   e.api.stopHourly();
   e = environment(e.disk, 1000 + hour);
   await e.api.tick();
   assert.equal(e.controls.scans, 0);
   assert.equal(e.api.hourlySchedule(), null);
+});
+
+test('an empty hourly run records the first-page evidence and why each name did not qualify', async () => {
+  const e = environment();
+  e.controls.statusFilter = '已结束';
+  e.controls.rows = [
+    {...rows[0], roi:0.4},
+    {...rows[0], id:'older-feed', roi:2},
+    {...rows[1], spent:199}
+  ];
+  await e.api.enableHourly();
+  assert.equal(e.api.state.queue.length, 0);
+  const {summary, details} = e.api.state.lastHourlyScan;
+  assert.match(summary, /第 1 页开始，扫描 1 页、读取 3 笔/);
+  assert.match(summary, /已结束.*可自动追投 0 个/);
+  assert.match(details[0], /低于 0.5.*source-feed.*直接成交 ROI 0.4/);
+  assert.doesNotMatch(details[0], /older-feed/);
+  assert.match(details[1], /消耗尚未达到预算.*¥199 \/ ¥200/);
+  assert.ok(e.api.state.logs.some(line => line.includes(details[0])));
 });
 
 test('countdown updates from the saved deadline, resumes after refresh, and resets with the next scan', async () => {
@@ -194,6 +215,7 @@ test('waits for QR payment, retains the pending result after stop and skips the 
   const other = environment(e.disk, 1000 + hour, 'other-tab');
   await other.api.enableHourly();
   assert.deepEqual(Array.from(other.api.state.queue, item => item.id), ['source-live']);
+  assert.match(other.api.state.lastHourlyScan.details[0], /已自动发起过提交/);
 });
 
 test('blocks cross-day and already recorded source submissions at the final click', async () => {

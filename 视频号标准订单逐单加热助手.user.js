@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频号标准订单逐单加热助手
 // @namespace    local.channels.standard-order-reorder
-// @version      0.2.19
+// @version      0.2.20
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @description  短视频与直播标准订单逐单追投，支持批量预算与成交/ROI出价、名称库、扫码与免验证提交
@@ -20,6 +20,7 @@
   if (window.top !== window.self || document.getElementById(ROOT)) return;
 
   const REFRESH_EVERY = 10;
+  const ORDER_LOADING = 'mp-table-fixed--loading';
   const HOURLY_INTERVAL = 60 * 60 * 1000;
   const HOURLY_DEFAULTS = {minimum:'0.5', budget:'300', bidMode:'cost', bid:'9.9'};
   const TAB_KEY = ROOT + ':tab';
@@ -53,7 +54,7 @@
     stage: 'idle', account: '', scanComplete: false, pageCount: 0, lastSourcePage: 0,
     detailUrl: '', reviewUrl: '', returningAt: 0, openingAt: 0, reviewAmount: null,
     approvedQueueKey: '', pausedFrom: '', currentError: '', logs: [],
-    completedSinceRefresh: 0, refreshCheckpoint: null, hourlyQueueId: '', hourlySettings: {}
+    completedSinceRefresh: 0, refreshCheckpoint: null, hourlyQueueId: '', hourlySettings: {}, lastHourlyScan: null
   }, stored && typeof stored === 'object' ? stored : {});
   if (!state.names) state.names = defaultNames;
   // 兼容旧版已超时/刷新中断的提交，禁止把原表单重新当作未提交订单。
@@ -206,7 +207,7 @@
   function orderTotal() {
     const results = orderTable()?.closest('.finder-card');
     for (const span of results?.querySelectorAll('span') || []) {
-      const count = text(span).match(/^订单总数[（(]([\d,]+)[）)]$/);
+      const count = text(span).match(/^订单总数[（(]\s*([\d,]+)\s*[）)]$/);
       if (count) return Number(count[1].replace(/,/g, ''));
     }
     return null;
@@ -219,7 +220,7 @@
       '，订单总数=' + (orderTotal() ?? '未识别') +
       '，可见订单行=' + standardOrderRowCount() +
       '，标准订单表=' + (table ? '已识别' : '未识别') +
-      '，加载中=' + (region?.classList.contains('mp-table-fixed--loading') ? '是' : '否') +
+      '，加载中=' + (region?.classList.contains(ORDER_LOADING) ? '是' : '否') +
       '，路径=' + u.pathname + (u.search || '');
   }
   async function applyTodayOrderFilter(day) {
@@ -241,7 +242,7 @@
     const hasToday = () => dateInputs(card).every(input => input?.value === day);
     const resultCount = orderTotal;
     if (appliedOrderDate?.region === region && appliedOrderDate.day === day && hasToday() &&
-        !region.classList.contains('mp-table-fixed--loading')) return resultCount();
+        !region.classList.contains(ORDER_LOADING)) return resultCount();
     if (!hasToday()) {
       const field = card.querySelector('.filter-field--order-create-time');
       const todayOption = () => Array.from(field.querySelectorAll(
@@ -256,22 +257,32 @@
       await waitUntil(hasToday, '订单创建时间回读');
     }
     const filter = one(Array.from(card.querySelectorAll('button')).filter(el => text(el) === '筛选'), '筛选按钮');
-    let started = false;
-    const loadingClass = 'mp-table-fixed--loading';
+    let started = false, stableSince = 0, signature = '';
     const observer = new MutationObserver(records => {
-      started ||= region.classList.contains(loadingClass) ||
-        records.some(record => record.oldValue?.split(/\s+/).includes(loadingClass));
+      started ||= records.some(record => record.target.classList.contains(ORDER_LOADING) ||
+        record.oldValue?.split(/\s+/).includes(ORDER_LOADING));
     });
-    observer.observe(region, {attributes:true, attributeFilter:['class'], attributeOldValue:true});
+    observer.observe(region.parentElement || region, {
+      subtree:true, attributes:true, attributeFilter:['class'], attributeOldValue:true
+    });
     let count;
     try {
       filter.click();
       count = await waitUntil(() => {
         const activeRegion = orderTable()?.closest('.table_out');
-        if ((!started && !region.classList.contains(loadingClass)) || !hasToday() ||
-            !activeRegion || activeRegion.classList.contains(loadingClass)) return null;
+        if (activeRegion?.classList.contains(ORDER_LOADING)) started = true;
+        if (!activeRegion || !hasToday() || !onList() ||
+            (!started && activeRegion === region) || activeRegion.classList.contains(ORDER_LOADING)) {
+          signature = ''; return null;
+        }
         const total = resultCount();
-        return total === null ? null : {total};
+        const ids = [...new Set(readRows().map(row => row.id))];
+        if (total === null || total < ids.length || (total > 0 && !ids.length)) {
+          signature = ''; return null;
+        }
+        const next = JSON.stringify([total, ids]);
+        if (next !== signature) { signature = next; stableSince = Date.now(); return null; }
+        return Date.now() - stableSince >= 500 ? {total} : null;
       }, '当天订单筛选结果加载');
     } finally { observer.disconnect(); }
     ensureAccount();
@@ -388,23 +399,24 @@
     return !!item && batchApprovalActive() && currentItem()?.id === item.id;
   }
   function pageNumber() {
-    const direct = Number(text(document.querySelector('.finder-ui-desktop-pagination__num_current')));
+    const marker = document.querySelector('.finder-ui-desktop-pagination__num_current');
+    const direct = visible(marker) ? Number(text(marker)) : 0;
     if (Number.isInteger(direct) && direct > 0) return direct;
     const pager = document.querySelector('.finder-ui-desktop-pagination');
-    if (pager) {
+    if (visible(pager)) {
       const active = Array.from(pager.querySelectorAll(
         '[aria-current="page"], [class*="current"], [class*="active"]'
       ));
       for (const el of active) {
-        const match = text(el).match(/^(\d+)(?:\s*\/\s*\d+)?$/);
+        const match = visible(el) && text(el).match(/^(\d+)(?:\s*\/\s*\d+)?$/);
         if (match && Number(match[1]) > 0) return Number(match[1]);
       }
-      const input = pager.querySelector('input.finder-ui-desktop-pagination__input');
-      const inputPage = Number(input?.value);
-      if (Number.isInteger(inputPage) && inputPage > 0) return inputPage;
+      return 0;
     }
     // 当天结果只有一页时，平台可能不渲染页码组件；有订单行即视为第 1 页。
-    return standardOrderRowCount() > 0 ? 1 : 0;
+    const rows = standardOrderRowCount();
+    const total = orderTotal();
+    return rows > 0 && (total === null || total <= rows) ? 1 : 0;
   }
   function maxPage() { const nums = Array.from(document.querySelectorAll('.finder-ui-desktop-pagination__num')).map(x => Number(text(x))).filter(Number.isInteger); return Math.max(1, ...nums); }
 
@@ -461,13 +473,20 @@
     const previousId = readRows()[0]?.id || '';
     setNativeInput(input, target);
     jump.click();
-    await waitUntil(() => onList() && pageNumber() === target && readRows().length > 0 &&
-      readRows()[0].id !== previousId, '订单第 ' + target + ' 页', 20000);
+    await waitUntil(() => {
+      if (!onList() || pageNumber() !== target ||
+          orderTable()?.closest('.table_out')?.classList.contains(ORDER_LOADING)) return false;
+      const first = readRows()[0];
+      return first && first.id !== previousId;
+    }, '确认已跳到订单第 ' + target + ' 页', 20000);
   }
   async function stableOrderPage(page) {
     let signature = '', stableSince = 0;
     return waitUntil(() => {
-      if (!onList() || pageNumber() !== page) return null;
+      if (!onList() || pageNumber() !== page ||
+          orderTable()?.closest('.table_out')?.classList.contains(ORDER_LOADING)) {
+        signature = ''; return null;
+      }
       const rows = readRows();
       if (!rows.length || rows.some(x => !x.name || !Number.isFinite(x.budget) || x.budget <= 0)) {
         signature = ''; stableSince = 0; return null;
@@ -548,37 +567,45 @@
     }
     return row;
   }
-  async function scanPages(names, collect, roiMinimum = null, orderDay = '') {
+  async function scanPages(names, collect, roiMinimum = null, orderDay = '', platformTotal = null) {
     await waitUntil(() => onList() && readRows().length > 0, '标准订单表加载', 20000).catch(error => {
       throw new Error(error.message + '（' + listDiagnostics() + '）');
     });
-    const firstOrderSeen = new Set(collect.keys());
+    const requested = new Set(names);
+    const firstOrders = new Map(collect);
+    const readIds = new Set();
     for (let page = 1; page <= maxPage(); page++) {
       if (page > 200) throw new Error('前 200 页仍未找齐订单，请先用平台筛选缩小范围');
       if (scanCancel) throw new Error('已停止扫描');
       ensureAccount();
-      await gotoPage(page);
-      const rows = await stableOrderPage(page);
+      let rows;
+      try {
+        await gotoPage(page);
+        rows = await stableOrderPage(page);
+      } catch (error) {
+        throw new Error('未能核实第 ' + page + ' 页：' + error.message + '（' + listDiagnostics() + '）');
+      }
       if (scanCancel) throw new Error('已停止扫描');
       if (orderDay && orderDay !== todayInShanghai()) throw new Error('扫描已跨天，请重新扫描当天订单');
       ensureAccount();
       if (roiMinimum !== null && !rows.some(row => row.hasRoiColumn))
         throw new Error('未识别到“直接成交ROI”列，请在平台展示项中开启后重新扫描');
       for (const row of rows) {
-        if (!names.includes(row.name) || firstOrderSeen.has(row.name)) continue;
-        firstOrderSeen.add(row.name);
-        if (roiMinimum === null || matchesRoiFilter(row, roiMinimum)) {
-          collect.set(row.name, {
-            id: row.id, name: row.name, promoteType: row.promoteType, spent: row.spent, budget: row.budget, status: row.status, roi: row.roi, roiMinimum, orderDay, page
-          });
-        }
+        readIds.add(row.id);
+        if (!requested.has(row.name) || firstOrders.has(row.name)) continue;
+        const {id, name, promoteType, spent, budget, status, roi} = row;
+        const order = {id, name, promoteType, spent, budget, status, roi, roiMinimum, orderDay, page};
+        firstOrders.set(name, order);
+        if (roiMinimum === null || matchesRoiFilter(order, roiMinimum)) collect.set(name, order);
       }
       state.pageCount = page;
-      if (collect.size === names.length) { save(); return null; }
       if (page === 1 || page % 5 === 0) { save(); }
-      if (page >= maxPage()) break;
+      if (firstOrders.size === requested.size) break;
     }
-    return null;
+    if (platformTotal !== null && readIds.size < platformTotal && firstOrders.size < requested.size) {
+      throw new Error('平台筛选共 ' + platformTotal + ' 笔，但只读到 ' + readIds.size + ' 笔，未确认全部分页已扫描');
+    }
+    return {firstOrders, rowCount:readIds.size};
   }
   function hourlySchedule() {
     return GM_getValue(STORE_KEY + ':hourly', null);
@@ -625,6 +652,33 @@
   }
   function hourlySourceIds(item) {
     return GM_getValue(hourlySourceKey(item), []);
+  }
+  function reportHourlyScan(names, minimum, day, platformTotal, scanResult, matches) {
+    const {firstOrders, rowCount} = scanResult;
+    const submitted = new Set(hourlySourceIds({orderDay:day}));
+    const statusFilter = text(document.querySelector('.finder-card .finder-ui-desktop-form__dropdowncascade-label dt'));
+    const filterNote = statusFilter && statusFilter !== '选择订单状态' ? '，订单状态筛选「' + statusFilter + '」' : '';
+    const eligible = [...matches.values()].filter(order => !submitted.has(order.id)).length;
+    const verified = state.pageCount ? '已核实从第 1 页开始，扫描 ' + state.pageCount + ' 页、读取 ' + rowCount + ' 笔'
+      : '当天筛选结果为 0 笔，无分页可扫描';
+    const summary = day + ' · ' + verified + '。平台筛选共 ' + platformTotal + ' 笔' + filterNote +
+      '；名称清单 ' + names.length + ' 个，可自动追投 ' + eligible + ' 个。';
+    const details = names.map(name => {
+      const row = firstOrders.get(name);
+      if (!row) return name + '：当天筛选结果中没有找到同名订单';
+      const roi = row.roi ?? '未读到';
+      const spent = row.spent == null ? '未读到' : '¥' + row.spent;
+      let reason = '符合追投条件';
+      if (matches.has(name) && submitted.has(row.id)) reason = '已自动发起过提交';
+      else if (row.spent == null) reason = '未读到消耗';
+      else if (!isFullySpent(row)) reason = '消耗尚未达到预算';
+      else if (row.roi == null) reason = '未读到直接成交 ROI';
+      else if (row.roi < minimum) reason = '直接成交 ROI 低于 ' + minimum;
+      return name + '：' + reason + '（第 ' + row.page + ' 页，订单 ' + row.id +
+        (row.status ? '，' + row.status : '') + '，消耗 ' + spent + ' / ¥' + row.budget + '，直接成交 ROI ' + roi + '）';
+    });
+    state.lastHourlyScan = {summary, details};
+    log('本轮自动扫描：' + summary + '\n' + details.join('\n'));
   }
   async function enableHourly() {
     if (busy || !tabId || !onList() || !['idle','ready','complete'].includes(state.stage)) return;
@@ -680,8 +734,7 @@
         GM_setValue(STORE_KEY + ':hourly', {...hourly, nextAt:Date.now() + HOURLY_INTERVAL});
         log('开始每小时自动扫描');
         if (!await scan(hourly)) return;
-        if (!selectedNames().length) { log('本次没有符合自动追投条件的订单'); return; }
-        await startQueue(hourly);
+        if (selectedNames().length) await startQueue(hourly);
       });
     } catch (error) { log('每小时自动追投中止：' + error.message); }
   }
@@ -715,18 +768,22 @@
       const found = new Map();
       const day = minimum === null ? '' : todayInShanghai();
       appliedOrderDate = null;
-      if (!day || await applyTodayOrderFilter(day) !== 0) await scanPages(names, found, minimum, day);
+      const platformTotal = day ? await applyTodayOrderFilter(day) : null;
+      const scanResult = platformTotal === 0 ? {firstOrders:new Map(), rowCount:0}
+        : await scanPages(names, found, minimum, day, platformTotal);
       if (scanCancel) throw new Error('已停止扫描');
       if (hourly) requireHourly(hourly.id, account);
       state.matches = Array.from(found.values());
       state.choices = Object.fromEntries(state.matches.map(x => [x.name, x.id]));
       state.scanComplete = true;
       state.stage = 'ready'; state.settingsExpanded = true;
-      log('扫描完成：' + state.pageCount + ' 页；找到 ' + state.matches.length + '/' + names.length +
+      if (hourly) reportHourlyScan(names, minimum, day, platformTotal, scanResult, found);
+      else log('扫描完成：' + state.pageCount + ' 页；找到 ' + state.matches.length + '/' + names.length +
         ' 个名称' + (day ? '符合当天创建、消耗完成且直接成交 ROI ≥ ' + minimum + '（' + day + '）' : ''));
       return true;
     } catch (error) {
       state.stage = 'idle'; state.scanComplete = false;
+      if (hourly) state.lastHourlyScan = {summary:'自动扫描未完成：' + error.message, details:[]};
       log('扫描中止：' + error.message);
     } finally { busy = false; render(); }
   }
@@ -1419,6 +1476,7 @@
     const hourlyLocked = hourly || busy ? 'disabled' : '';
     const canScan = !hourly && ['idle', 'ready', 'complete'].includes(state.stage);
     const namesEditable = !hourly && canEditNames();
+    const lastHourlyScan = state.lastHourlyScan;
     const hourlyCard = `<div class="card"><div class="title">每小时自动追投</div>
       <div class="muted">${hourly ? esc(hourly.account) + ' · ' + parseNames(hourly.names).length + ' 个名称' : '未开启'}</div>
       ${hourly ? '<div class="hourlyTimer"><div class="muted">距下一轮扫描</div><span class="hourlyClock" id="hourlyCountdown" role="timer"></span><div class="muted" id="hourlyCountdownStatus" role="status"></div></div>' : ''}
@@ -1428,7 +1486,11 @@
       <label>${hourlySettings.bidMode === 'roi' ? '统一 ROI 出价（倍）' : '统一成交出价（元）'}<input id="hourlyBid" type="number" step="0.01" value="${esc(hourlySettings.bid)}" ${hourlyLocked}></label>
       <div class="muted">开启即按当前名称清单扫描，之后每隔 1 小时运行。点击开启表示已阅读并同意平台服务协议及成本保障规则（如有），并授权自动提交与免验证支付。平台要求扫码时请手动扫码。</div>
       <div class="row"><button class="btn primary" id="enableHourly" ${!namesEditable || !onList() ? 'disabled' : ''}>开启每小时自动扫描并提交</button>
-      <button class="btn danger" id="stopHourly" ${hourly ? '' : 'disabled'}>结束自动追投</button></div></div>`;
+      <button class="btn danger" id="stopHourly" ${hourly ? '' : 'disabled'}>结束自动追投</button></div>
+      ${lastHourlyScan ? `<div class="hint">上轮扫描 · ${esc(lastHourlyScan.summary)}</div>
+        ${lastHourlyScan.details.length ? `<details class="muted" style="margin-top:5px"${shadow.getElementById('hourlyScanDetails')?.open ? ' open' : ''} id="hourlyScanDetails"><summary>查看逐名称筛选结果</summary>
+          <ul style="margin:4px 0;padding-left:17px">${lastHourlyScan.details.map(line => '<li>' + esc(line) + '</li>').join('')}</ul></details>` : ''}` : ''}
+      </div>`;
     const libraryCount = libraryNames().length;
     const nameLibraryEditor = nameLibraryOpen ? `<div class="group" style="margin-top:10px;border:1px solid #e1e8f1;border-radius:9px"><div class="title">管理名称库 · 已保存 ${libraryCount} 个</div><div class="muted">每行一个名称，可直接新增、删除或改名；点击保存后生效。保存后可从名称库恢复到当前清单。</div><textarea id="nameLibraryDraft" aria-label="名称库" style="min-height:180px" ${namesEditable?'':'disabled'}>${esc(nameLibraryDraft ?? '')}</textarea><div class="row"><button class="btn primary" id="saveNameLibrary" ${namesEditable?'':'disabled'}>保存名称库</button><button class="btn" id="addBuiltinNames" ${namesEditable?'':'disabled'}>补回内置名称</button></div><div class="muted">“补回内置名称”会把最初内置的名称补入编辑框，点击保存后生效。名称库保存在当前浏览器中。</div></div>` : '';
     const selectedCount = selectedNames().length;
@@ -1457,7 +1519,7 @@
     if (item?.submittedAt && ['await_result','await_payment','needs_review','paused'].includes(state.stage)) {
       action += '<div class="hint">如已付款但未识别，请先在平台核对新订单名称、预算及付款状态，返回标准订单列表后人工确认。此操作会跳过本单的自动核验。</div><div class="row"><button class="btn" id="manualPaid">已人工核实付款，完成本单</button></div>';
     }
-    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.19 · 首笔同名订单决定 ROI 入选 · 来源 ID 定位 · 扫码 / 免验证支付</small></div><button id="min" title="最小化">−</button></div><div class="body">
+    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.20 · 首笔同名订单决定 ROI 入选 · 来源 ID 定位 · 扫码 / 免验证支付</small></div><button id="min" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="title">账户与进度</div><div class="muted">${esc(state.account || accountName() || '尚未锁定账户')}</div><div class="status">${esc({idle:'等待查找来源订单',scanning:'正在扫描第 '+state.pageCount+' 页',ready:filtering ? (selectedCount ? '已预选当天符合条件的订单，请核对' : '当天没有订单符合筛选条件') : '已预选各名称最靠前的订单，请核对',locating:'正在定位来源订单',awaiting_consent:'等待核对本轮剩余订单',opening:'正在打开“再来一单”',review:approvedFor(item) ? '正在核对新单并自动提交' : '等待核对本单并提交',submitting:'已点击提交，正在核实平台结果',await_result:'已提交，持续等待支付结果',await_payment:'等待你扫码支付',verifying_payment:'支付后核对并返回列表',returning:'正在返回标准订单列表',refreshing:'每 10 笔自动刷新，加载后继续',needs_review:'已暂停，需核对当前结果',paused:'已暂停',complete:'队列全部完成'}[state.stage] || state.stage)}</div>${item ? `<div class="hint">新单：${esc(targetName(item))} · 追投预算 ¥${esc(targetBudget(item))}<br>来源：${esc(item.name)} · ${esc(item.id)} · 原预算 ¥${esc(item.budget)}<br>${esc(bidSummary(item))}${state.reviewAmount != null ? ' · 本单需支付 ¥'+esc(state.reviewAmount) : ''}</div>` : ''}${action}</div>
       ${hourlyCard}
       <div class="card"><button id="toggleSettings" class="settingsToggle">${expanded ? '收起设置' : '展开设置'}</button><div class="title">来源订单与新单设置</div>${!expanded ? `<div class="settingsSummary">${state.queue.length ? '本轮已锁定 '+state.queue.length+' 单，新名称和追投预算可在下方队列查看。' : '展开后扫描订单、编辑新名称和追投预算。'}</div>` : ''}<div style="display:${expanded ? 'block' : 'none'};clear:both"><div class="muted">每行一个完整名称。本次清单可临时删改，需要完整清单时点击“从名称库恢复”；长期增删请进入“管理名称库”并保存。首次扫描从第一页找齐，执行时优先按记录页码和来源 ID 定位。</div><textarea id="names" placeholder="增香液-12&#10;增香液-13&#10;增香液-14" ${namesEditable?'':'disabled'}>${esc(namesDraft)}</textarea><div class="row"><button class="btn" id="restoreLibraryNames" ${namesEditable?'':'disabled'}>从名称库恢复</button><button class="btn" id="toggleNameLibrary" ${namesEditable?'':'disabled'}>${nameLibraryOpen?'收起名称库':'管理名称库'}（${libraryCount}）</button></div><div class="row"><button class="btn" id="saveDefaultNames" ${namesEditable?'':'disabled'}>当前清单加入名称库</button><button class="btn" id="scan" ${namesEditable?'':'disabled'}>扫描订单</button>${!hourly && state.stage === 'scanning' ? '<button class="btn danger" id="cancelScan">停止扫描</button>' : ''}</div>${nameLibraryEditor}<label>最低直接成交 ROI<input id="roiMinimum" type="text" inputmode="decimal" value="${esc(state.roiMinimum)}" placeholder="例如 2.0，留空按名称扫描" ${busy || !canScan ? 'disabled' : '' }></label><div class="muted">填写后，仅查今天创建的订单。按列表顺序，每个名称只检查第一笔；第一笔必须消耗完成且直接成交 ROI 达标，后续同名订单不能替代。</div>${state.matches.length || state.scanComplete ? `<div class="muted" style="margin:8px 0">已扫描 ${state.pageCount} 页，找到 ${state.matches.length}/${names.length} 个名称</div>${batchEditor}<div class="list">${selected}</div>${!hourly && state.stage === 'ready' && selectedCount ? `<div class="hint">请核对本轮 ${selectedCount} 单的来源编号、新订单名称、追投预算、投放目标和出价。<span id="targetTotal">${totalBudget == null ? '请检查新名称、预算及目标出价' : '追投预算合计 ¥' + totalBudget.toFixed(2)}</span>。点击开始表示你已阅读并同意《微信视频号企业账号加热功能服务协议》及页面显示的《成本保障规则》（如有）；授权助手逐单核实新单金额、勾选协议并提交及支付。平台要求扫码时等待你扫码；显示“免验证提交”时直接提交付款，核对成功后继续下一单。</div>` : ''}<div class="row"><button class="btn primary" id="start" ${!namesEditable || state.stage !== 'ready' || !selectedCount ? 'disabled' : ''}>已核对并同意协议，授权本轮提交及支付</button></div>` : ''}</div>

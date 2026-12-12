@@ -3,8 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.23';
-const androidVersion = '0.2.20';
+const windowsVersion = '0.2.24';
+const androidVersion = '0.2.21';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -815,6 +815,113 @@ async function waitForChaseMaterials() {
   }, '确认当前计划的素材列表有数据或明确为空', 15000);
 }
 
+function chaseReviewTarget(active) {
+  const step = active?.steps[active.idx];
+  if (active?.tab !== TAB || active.dryRun !== false || step?.kind !== 'chase' ||
+      step.sub !== 'started' || urlAccount() !== step.accountId) return null;
+  return { accountId: step.accountId, planId: step.planId, orchestrationId: active.id + ':' + step.code };
+}
+
+function pendingChaseReview(target) {
+  if (!target || state.busy || state.refreshing) return null;
+  const point = chaseCheckpoint(target);
+  const run = point && journal.runs.find(r => r.id === point.runId && matchingTarget(r, target));
+  if (!run || run.manuallyClosed || run.manualRetry || !run.groups.length) return null;
+  const group = run.groups[run.groups.length - 1];
+  if (group.uiSuccess || !(group.status === 'uncertain' || (group.status === 'submitting' && group.submitAttempts > 0)) ||
+      !group.name || !Number.isInteger(group.page) || group.page !== point.page ||
+      !group.ids?.length || !group.ids.every(id => /^\d+$/.test(id)) || new Set(group.ids).size !== group.ids.length ||
+      !run.groups.slice(0, -1).every(item => item.uiSuccess && !['possible_duplicate', 'mismatch'].includes(item.status))) return null;
+  return { runId: run.id, groupNo: run.groups.length, name: group.name, page: group.page,
+    ids: [...group.ids], materials: group.materials || [] };
+}
+
+function resolveChaseReview(target) {
+  if (!['submitted', 'retry'].includes(target.action)) throw new Error('未识别的人工确认操作');
+  const active = loadRun();
+  const step = active?.steps[active.idx];
+  const decision = step?.chaseDecision;
+  if (active?.status !== 'running' || !matchingTarget(chaseReviewTarget(active), target) ||
+      decision?.id !== target.id || decision.action !== target.action) throw new Error('人工确认已失效，请重新核对');
+  const run = journal.runs.find(r => r.id === target.runId && matchingTarget(r, target));
+  if (run?.manualReviews?.some(item => item.id === target.id && item.action === target.action)) {
+    if (target.action === 'submitted' && chaseCheckpoint(target)?.runId === run.id) setChaseCheckpoint(target, null);
+    return { action: target.action };
+  }
+  const review = pendingChaseReview(target);
+  if (!review || review.runId !== target.runId || review.name !== target.name ||
+      review.page !== target.page || !sameIds(review.ids, target.ids)) throw new Error('待核对素材已变化，请重新核对');
+  const group = run.groups[run.groups.length - 1];
+  (run.manualReviews ||= []).push({ id: target.id, action: target.action, group: {...group}, at: new Date().toISOString() });
+  if (target.action === 'submitted') {
+    group.uiSuccess = true;
+    group.status = 'manual_confirmed';
+    run.status = 'manual_completed';
+    run.stopReason = '人工确认第 ' + review.groupNo + ' 组已追投，继续下一步';
+  } else {
+    run.manualRetry = { name: group.name, page: group.page, ids: [...group.ids] };
+    run.groups.pop();
+    run.status = 'needs_review';
+    run.stopReason = '人工确认第 ' + review.groupNo + ' 组未追投，准备从原素材续跑';
+  }
+  saveJournal();
+  if (target.action === 'submitted') setChaseCheckpoint(target, null);
+  return { action: target.action };
+}
+
+async function retryOriginalChaseMaterials(run) {
+  const retry = run.manualRetry;
+  if (!retry) return;
+  const cfg = state.config;
+  const bundle = cfg.planKind === 'live' ? await waitForLiveStatusPage() : await waitForProductRowsReady();
+  if (pageNumber(bundle.drawer) !== retry.page) throw new Error('请回原素材第 ' + retry.page + ' 页后继续');
+  const items = retry.ids.map(id => bundle.rows.find(item => item.id === id));
+  if (items.some(item => !item)) {
+    throw new Error('原素材已不在第 ' + retry.page + ' 页：' + retry.ids.filter((_, i) => !items[i]).join('、'));
+  }
+  if (cfg.mode === 'roi' && cfg.roiStrategy === 'strict' &&
+      items.some(item => item.roi === null || item.roi < cfg.roiThreshold)) {
+    throw new Error('原素材的 ROI 已变化，无法按原规则重投：' +
+      items.filter(item => item.roi === null || item.roi < cfg.roiThreshold).map(item => item.id).join('、'));
+  }
+  if (cfg.mode === 'date' && items.some(item => item.date < cfg.startDate || item.date > cfg.endDate)) {
+    throw new Error('原素材已不符合本轮日期范围');
+  }
+  await selectRows(bundle, items, 0);
+  await submitGroup(items, retry);
+  await clearSubmittedSelection(items, retry.page, []);
+}
+
+function adaptChaseManualReview(text) {
+  const helpers = [pendingChaseReview, resolveChaseReview, retryOriginalChaseMaterials]
+    .map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : '').join('\n')).join('\n\n');
+  text = replaceOnce(text, '  function autoRunSummary(r) {', helpers + '\n\n  function autoRunSummary(r) {');
+  text = replaceOnce(text, '      currentRun: autoRunSummary(state.currentRun), lastRun:',
+    '      review: pendingChaseReview(chaseReviewTarget(loadRun())),\n' +
+    '      currentRun: autoRunSummary(state.currentRun), lastRun:');
+  text = replaceOnce(text, '    recheckRound: target => recheckPending(target),',
+    '    resolveReview: resolveChaseReview,\n    recheckRound: target => recheckPending(target),');
+  text = replaceOnce(text, '  async function submitGroup(items) {', '  async function submitGroup(items, manualRetry = null) {');
+  text = replaceOnce(text, '    var acceptedIds = modalAudit.acceptedIds;\n    var skippedIds = modalAudit.skippedIds;',
+    '    var acceptedIds = modalAudit.acceptedIds;\n    var skippedIds = modalAudit.skippedIds;\n' +
+    "    if (manualRetry && !sameIds(acceptedIds, manualRetry.ids)) throw new Error('千川未接收完整原素材清单，未重投');");
+  text = replaceOnce(text, '    var name = taskName(state.currentRun.groups.length + 1);',
+    '    var name = manualRetry?.name || taskName(state.currentRun.groups.length + 1);');
+  text = replaceOnce(text, '        id: id,\n        row: tr,',
+    "        id: id,\n        name: exactText(cells[1]).replace(/\\s*素材ID[：:]\\s*\\d+[\\s\\S]*$/, '').trim(),\n        row: tr,");
+  text = replaceOnce(text, '      ids: acceptedIds,\n      count: acceptedIds.length,',
+    '      ids: acceptedIds,\n' +
+    "      materials: acceptedIds.map(id => ({ id, name: items.find(item => item.id === id)?.name || '' })),\n" +
+    '      count: acceptedIds.length,');
+  const attemptMarker = /(^[ \t]*)record\.submitAttempts = 1;\n/gm;
+  if ([...text.matchAll(attemptMarker)].length !== 2) throw new Error('Unexpected initial chase submission sites');
+  text = text.replace(attemptMarker, '$1record.submitAttempts = 1;\n$1if (manualRetry) delete state.currentRun.manualRetry;\n');
+  text = replaceOnce(text, '      if (!clicked) {\n        if (state.currentRun.groups',
+    '      if (!clicked) {\n        if (manualRetry) state.currentRun.manualRetry = manualRetry;\n        if (state.currentRun.groups');
+  return replaceOnce(text, "      setPhase('逐页追投');\n      try {",
+    "      setPhase('逐页追投');\n      try {\n        await retryOriginalChaseMaterials(run);");
+}
+
 function adaptChaseHelper(text) {
   text = replaceRange(text, '  async function dismissKnownPromo() {', '  async function safeClick(',
     "  async function dismissKnownPromo() {\n" +
@@ -881,7 +988,7 @@ function adaptChaseHelper(text) {
     "      recheckable: r.status === 'needs_review' && !r.manuallyClosed && !r.executionError && !r.incomplete && !!r.groups?.length,\n" +
     "      groups: (r.groups || []).length,");
   text = replaceOnce(text, '    inspect: function () {', '    recheckRound: target => recheckPending(target),\n    inspect: function () {');
-  return text;
+  return adaptChaseManualReview(text);
 }
 
 function productChaseZeroVideoTasks(run) {
@@ -1474,6 +1581,93 @@ function adaptPopupRefreshFirst(text) {
   return text.replaceAll('      dismissKnownPopups();\n', '');
 }
 
+function currentChaseReview(run) {
+  if (location.origin !== QC || run?.status !== 'error' || !chaseReviewTarget(run)) return null;
+  try {
+    mountHelpers();
+    return helperStatus('chase')?.review || null;
+  } catch (_) { return null; }
+}
+
+function queueChaseManualDecision(event, action) {
+  if (!event.isTrusted) return;
+  const run = loadRun();
+  const review = currentChaseReview(run);
+  if (!review) return;
+  const description = '第 ' + review.groupNo + ' 组\n任务：' + review.name + '\n素材 ID：' + review.ids.join('、');
+  const message = action === 'submitted'
+    ? '确认这组素材已经在千川追投成功，并进入总控的下一步？'
+    : '确认这组素材在千川没有成功提交，并从这组素材重新追投？';
+  if (!confirm(message + '\n\n' + description)) return;
+  const step = run.steps[run.idx];
+  step.chaseDecision = { id: crypto.randomUUID(), action, ...review };
+  step.status = 'pending';
+  step.note = '';
+  step.resumes = 0;
+  step.startedAt = Date.now();
+  run.status = 'running';
+  run.error = null;
+  run.phase = action === 'submitted' ? '正在保存人工确认结果' : '正在恢复原素材追投';
+  runLog(run, '人工确认第 ' + review.groupNo + ' 组' + (action === 'submitted' ? '已追投' : '未追投') +
+    '，素材 ID：' + review.ids.join('、'));
+  saveRun(run);
+  mainLoop();
+}
+
+function adaptChaseReviewController(text) {
+  const helpers = [chaseReviewTarget, currentChaseReview, queueChaseManualDecision]
+    .map(fn => fn.toString().split('\n').map(line => line ? '  ' + line : '').join('\n')).join('\n\n');
+  text = replaceOnce(text, '  function reportText(run) {', helpers + '\n\n  function reportText(run) {');
+  text = replaceOnce(text, "    lines.push('', '步骤：');",
+    "    const review = currentChaseReview(run);\n" +
+    "    if (review) lines.push('', '待人工核对第 ' + review.groupNo + ' 组，原素材第 ' + review.page + ' 页',\n" +
+    "      '任务名称：' + review.name, ...review.ids.map(id => {\n" +
+    "        const name = review.materials.find(item => item.id === id)?.name;\n" +
+    "        return id + (name ? '  ' + name : '');\n" +
+    "      }));\n" +
+    "    lines.push('', '步骤：');");
+  text = replaceOnce(text, "  const MUTATING_COMMANDS = new Set(['startFirst', 'start', 'execute', 'resume']);",
+    "  const MUTATING_COMMANDS = new Set(['startFirst', 'start', 'execute', 'resume', 'resolveReview']);");
+  text = replaceOnce(text, "    async chase(step) {\n      const target = operationContext(step);",
+    '    async chase(step) {\n' +
+    '      const target = operationContext(step);\n' +
+    '      if (step.chaseDecision) {\n' +
+    '        const decision = step.chaseDecision;\n' +
+    "        const { result } = await helperCall('chase', 'resolveReview', { ...target, ...decision }, 30000,\n" +
+    "          { sub: 'started' });\n" +
+    "        if (result.action === 'submitted') {\n" +
+    "          await closeHelper('chase');\n" +
+    "          return { note: '人工确认第 ' + decision.groupNo + ' 组已追投，继续下一步' };\n" +
+    '        }\n' +
+    '        await openChasePage(step);\n' +
+    "        await helperCall('chase', 'lock', target, 60000);\n" +
+    "        sendCommand('chase', 'resume', { ...target, runId: decision.runId }, { sub: 'started', chaseDecision: null });\n" +
+    '        return await monitorChase(target);\n' +
+    '      }');
+  text = replaceOnce(text, "          cur.sub = '';\n          cur.note =",
+    "          cur.sub = '';\n          delete cur.chaseDecision;\n          cur.note =");
+  text = replaceOnce(text, "    } else if (status === 'error' && run.tabTransfer) {",
+    "    } else if (review) {\n" +
+    '      const materials = review.ids.map(id => {\n' +
+    '        const name = review.materials.find(item => item.id === id)?.name;\n' +
+    '        return `<li>${esc(id)}${name ? \' · \' + esc(name) : \'\'}</li>`;\n' +
+    "      }).join('');\n" +
+    '      actions = `<div class="card" style="margin-top:8px;overflow-wrap:anywhere">\n' +
+    '        <div class="eyebrow">第 ${esc(review.groupNo)} 组 · ${esc(review.ids.length)} 条待核对素材</div>\n' +
+    '        <div class="muted">原素材第 ${esc(review.page)} 页 · 任务 ${esc(review.name)}</div><ul>${materials}</ul>\n' +
+    '        <div class="muted">在千川调控列表按任务名核对，确认后选择下方操作。</div>\n' +
+    '        <div class="row"><button class="btn primary" id="chase-confirm">确认已追投，继续下一步</button>\n' +
+    '        <button class="btn" id="chase-retry">确认未追投，从原素材继续</button></div>\n' +
+    '        <div class="row"><button class="btn danger" id="abandon">结束本次运行</button></div></div>`;\n' +
+    "    } else if (status === 'error' && run.tabTransfer) {");
+  text = replaceOnce(text, "    const status = run ? run.status : '';",
+    "    const status = run ? run.status : '';\n    const review = currentChaseReview(run);");
+  return replaceOnce(text, "    if ($('retry')) $('retry').onclick = event => {",
+    "    if ($('chase-confirm')) $('chase-confirm').onclick = event => queueChaseManualDecision(event, 'submitted');\n" +
+    "    if ($('chase-retry')) $('chase-retry').onclick = event => queueChaseManualDecision(event, 'retry');\n" +
+    "    if ($('retry')) $('retry').onclick = event => {");
+}
+
 function build(directory, { android = false } = {}) {
   const version = android ? androidVersion : windowsVersion;
   let text = source(directory, 'qianchuan-orchestrator-windows', '0.2.0');
@@ -1744,7 +1938,7 @@ function build(directory, { android = false } = {}) {
   if (/tampermonkey:message|tampermonkey:self|channelReady|installQcAuto/.test(text)) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
-  text = adaptPopupRefreshFirst(adaptSpeedRecovery(text));
+  text = adaptChaseReviewController(adaptPopupRefreshFirst(adaptSpeedRecovery(text)));
   return android ? adaptAndroid(adaptAndroidChaseFlow(text)) :
     adaptWindowsGovernor(adaptWindowsChaseRecovery(text));
 }

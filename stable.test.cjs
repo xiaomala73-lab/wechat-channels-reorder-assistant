@@ -125,7 +125,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.23$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.24$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -134,7 +134,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.20$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.21$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -516,7 +516,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.20/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.21/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -1118,6 +1118,81 @@ test('governor recognizes a scoped empty task table even with only the fixed col
   radio.content = '素材追投';
   marker = null;
   assert.throws(taskTable, /仍在加载/);
+});
+
+for (const [platform, android, prefix] of [['Windows', false, 'qc-stable-helper:chase:'],
+  ['Android', true, 'qc-android-helper:chase:']]) {
+  test(platform + ' shows the uncertain task and exact material IDs from a saved pause', () => {
+    const account = '1839689997046217', plan = '1840851764337800';
+    const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=' + account, [], { android });
+    const run = page.newRun(0, page.TAB, false);
+    run.idx = run.steps.findIndex(step => step.planId === plan && step.kind === 'chase');
+    run.steps[run.idx].sub = 'started';
+    run.status = 'error';
+    page.session.set(prefix + 'qc-chase-continue-v1-' + account + ':' + plan, JSON.stringify({ runId: 'old-run', page: 1 }));
+    page.db.set(prefix + 'qc-chase-helper-journal-v1', { runs: [{
+      id: 'old-run', accountId: account, planId: plan, orchestrationId: run.id + ':' + run.steps[run.idx].code,
+      groups: [{ name: 'QC_TEST', status: 'uncertain', page: 1, ids: ['123', '456'] }],
+    }] });
+    page.saveRun(run);
+    const html = page.nodes.get('qc-orchestrator-root').shadowRoot.innerHTML;
+    assert.match(html, /QC_TEST/);
+    assert.match(html, /<li>123<\/li><li>456<\/li>/);
+    assert.match(html, /id="chase-confirm"/);
+    assert.match(html, /id="chase-retry"/);
+  });
+}
+
+test('the trusted chase decision is bound to the original run and survives redispatch without resubmitting', () => {
+  const from = script.indexOf('function pendingChaseReview(');
+  const to = script.indexOf('async function retryOriginalChaseMaterials(', from);
+  const target = { accountId: 'a', planId: 'p', orchestrationId: 'flow:4', runId: 'round' };
+  const matchingTarget = (record, expected) => ['accountId', 'planId', 'orchestrationId'].every(key => record?.[key] === expected[key]);
+  for (const action of ['submitted', 'retry']) {
+    let point = { runId: 'round', page: 3 }, saves = 0;
+    const group = { name: 'task', page: 3, status: 'uncertain', ids: ['123', '456'] };
+    const record = { ...target, id: 'round', groups: [{ name: 'prior', uiSuccess: true, status: 'ui_success' }, group] };
+    const decision = { ...target, id: 'decision', action, name: 'task', page: 3, ids: ['123', '456'] };
+    const api = vm.runInNewContext(script.slice(from, to) + 'resolveChaseReview;', {
+      state: {}, journal: { runs: [record] }, loadRun: () => ({ status: 'running', idx: 0, steps: [{ chaseDecision: decision }] }),
+      chaseReviewTarget: () => target, matchingTarget, chaseCheckpoint: () => point,
+      setChaseCheckpoint: (_target, newPoint) => { point = newPoint; },
+      sameIds: (a, b) => JSON.stringify(a) === JSON.stringify(b), saveJournal: () => { saves++; },
+    });
+    assert.throws(() => api({ ...decision, ids: ['999'] }), /素材已变化/);
+    assert.equal(api(decision).action, action);
+    assert.equal(api(decision).action, action);
+    assert.equal(saves, 1);
+    assert.equal(record.groups[0].name, 'prior');
+    if (action === 'submitted') {
+      assert.equal(point, null);
+      assert.equal(record.groups[1].status, 'manual_confirmed');
+    } else {
+      assert.equal(point.runId, 'round');
+      assert.deepEqual(Array.from(record.manualRetry.ids), ['123', '456']);
+      assert.equal(record.groups.length, 1);
+    }
+  }
+});
+
+test('manual chase retry selects only the original material IDs and never substitutes a missing item', async () => {
+  const from = script.indexOf('async function retryOriginalChaseMaterials(');
+  const to = script.indexOf('function autoRunSummary(', from);
+  const record = { manualRetry: { name: 'task', page: 3, ids: ['123', '456'] } };
+  const rows = [{ id: '999', roi: 3 }, { id: '456', roi: 2 }, { id: '123', roi: 2 }];
+  const events = [];
+  const retry = vm.runInNewContext(script.slice(from, to) + 'retryOriginalChaseMaterials;', {
+    state: { config: { planKind: 'product', mode: 'roi', roiStrategy: 'strict', roiThreshold: 1 } },
+    waitForProductRowsReady: () => ({ drawer: {}, rows }), pageNumber: () => 3,
+    selectRows: (_bundle, items) => events.push(Array.from(items, item => item.id)),
+    submitGroup: (_items, target) => { assert.equal(target, record.manualRetry); events.push('submit'); },
+    clearSubmittedSelection: () => {},
+  });
+  await retry(record);
+  assert.deepEqual(events, [['123', '456'], 'submit']);
+  rows.pop();
+  await assert.rejects(retry(record), /原素材已不在第 3 页：123/);
+  assert.equal(events.length, 2);
 });
 
 test('chase skips a finished empty round and preserves an uncertain submission', async () => {

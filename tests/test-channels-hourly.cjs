@@ -16,10 +16,13 @@ const rows = [
 
 function environment(disk = new Map(), now = 1000, tab = 'tab') {
   const controls = {now, account:'账户甲', list:true, rows, scans:0, clicks:0, day, label:'免验证提交'};
+  const clock = {textContent:'', parentElement:{hidden:false}};
+  const timingStatus = {textContent:''};
   const locks = new Set();
   class Clock extends Date { static now() { return controls.now; } }
   const context = {
     controls, tab, URL, Date:Clock, location:{href:listUrl},
+    shadow:{getElementById:id => ({hourlyCountdown:clock, hourlyCountdownStatus:timingStatus})[id]},
     crypto:{randomUUID:() => 'run-' + controls.now},
     GM_getValue:(key, fallback) => disk.has(key) ? structuredClone(disk.get(key)) : fallback,
     GM_setValue:(key, value) => disk.set(key, structuredClone(value)),
@@ -38,7 +41,7 @@ function environment(disk = new Map(), now = 1000, tab = 'tab') {
       names:'短视频\\n直播', roiMinimum:'', stage:'idle', matches:[], queue:[], index:0,
       account:'', approvedQueueKey:'', logs:[], hourlySettings:{}, completedSinceRefresh:0
     });
-    let namesDraft = state.names, busy = false, reloadRequested = false, scanCancel = false,
+    let open = true, namesDraft = state.names, busy = false, reloadRequested = false, scanCancel = false,
       nameLibraryOpen = false, appliedOrderDate = null;
     ${functions}
     render = () => {};
@@ -64,10 +67,10 @@ function environment(disk = new Map(), now = 1000, tab = 'tab') {
     paymentPrompt = () => controls.label === '提交';
     globalThis.api = {
       state, enableHourly, stopHourly, tick, hourlySchedule, submitReviewedOrder,
-      finishCurrent, clickReviewedOrder, hourlySourceIds
+      finishCurrent, clickReviewedOrder, hourlySourceIds, updateHourlyTiming
     };
   `, context);
-  return {api:context.api, controls, disk};
+  return {api:context.api, controls, disk, clock, timingStatus};
 }
 
 test('starts immediately with the requested defaults and restores the hourly deadline after refresh', async () => {
@@ -107,6 +110,51 @@ test('empty scan does not enqueue, and a stopped schedule stays off after refres
   await e.api.tick();
   assert.equal(e.controls.scans, 0);
   assert.equal(e.api.hourlySchedule(), null);
+});
+
+test('countdown updates from the saved deadline, resumes after refresh, and resets with the next scan', async () => {
+  let e = environment();
+  e.controls.rows = [];
+  await e.api.enableHourly();
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '01:00:00');
+  assert.match(e.timingStatus.textContent, /^计划扫描时间/);
+  e.controls.now += 1000;
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '00:59:59');
+
+  e = environment(e.disk, 1000 + hour - 350);
+  e.controls.rows = [];
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '00:00:01');
+  e.controls.now += 350;
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '00:00:00');
+  await e.api.tick();
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '01:00:00');
+  e.api.stopHourly();
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.parentElement.hidden, true);
+});
+
+test('an overdue countdown shows the current reason the scan is waiting', async () => {
+  const e = environment();
+  await e.api.enableHourly();
+  e.controls.now += hour + 5000;
+  e.api.state.stage = 'await_payment';
+  e.controls.list = false;
+  e.controls.account = '';
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '00:00:00');
+  assert.match(e.timingStatus.textContent, /已到扫描时间.*等待本轮扫码支付/);
+  e.api.state.stage = 'complete';
+  e.controls.account = '账户甲';
+  e.api.updateHourlyTiming();
+  assert.match(e.timingStatus.textContent, /已到扫描时间.*等待返回标准订单列表/);
+  e.controls.account = '账户乙';
+  e.api.updateHourlyTiming();
+  assert.match(e.timingStatus.textContent, /已到扫描时间.*等待切回授权账户/);
 });
 
 test('stopping before the platform click cancels a submission already preparing the form', async () => {

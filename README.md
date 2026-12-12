@@ -18,7 +18,7 @@
 | 视频号助手 | 安装与订阅 |
 | --- | --- |
 | 主页带货发布 | [v1.2.1](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/channels-home-video-publisher.user.js) |
-| 标准订单逐单加热（视频号追投） | [v0.2.18](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js) |
+| 标准订单逐单加热（视频号追投） | [v0.2.19](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js) |
 | 订单成本保障风险预警 | [v0.1.12](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E8%AE%A2%E5%8D%95%E6%88%90%E6%9C%AC%E4%BF%9D%E9%9A%9C%E9%A3%8E%E9%99%A9%E9%A2%84%E8%AD%A6.user.js) |
 
 安装或覆盖更新后，保持 Tampermonkey 的「检查更新」开启。后续版本会使用表中的同一个地址。浏览器本地保存的清单和参数需要在各设备分别设置。
@@ -109,6 +109,8 @@ node --test
 在「订单管理 → 标准订单」打开加热助手，确认当前名称清单和「每小时自动追投」参数，然后点击「开启每小时自动扫描并提交」。默认最低直接成交 ROI 为 0.5，每单追投预算 300 元，投放目标为商品成交数或直播间成交（按元出价），统一成交出价为 9.9 元。参数可在开启前修改。
 
 开启后立即扫描一次，之后每隔 1 小时扫描。按北京日期筛选当天创建的订单，每个名称只检查平台列表里的第一笔，消耗达到预算且直接成交 ROI 达标时入选。每轮自动逐单核对并提交，显示「免验证提交」时直接付款，平台要求扫码时等待手动扫码。自动提交会记录来源订单编号，后续扫描会跳过已发起过提交的同一来源。
+
+「每小时自动追投」面板实时显示距下一轮扫描的时分秒和计划扫描时间。到点仍需扫码、核对队列或返回标准订单列表时，面板会显示等待原因。
 
 定时任务在开启它的浏览器标签页内运行，刷新后保留。保持原标签页登录并打开标准订单列表，上一轮处理完毕后才会开始下一轮。点击「结束自动追投」取消后续扫描和未提交订单，已提交的订单继续核对支付结果。
 

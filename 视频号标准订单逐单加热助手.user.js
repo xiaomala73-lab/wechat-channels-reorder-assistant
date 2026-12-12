@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频号标准订单逐单加热助手
 // @namespace    local.channels.standard-order-reorder
-// @version      0.2.18
+// @version      0.2.19
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @description  短视频与直播标准订单逐单追投，支持批量预算与成交/ROI出价、名称库、扫码与免验证提交
@@ -87,6 +87,7 @@
     textarea,input,select{width:100%;padding:8px 9px;border:1px solid #ccd8e8;border-radius:8px;outline:0;background:white;color:#1e293b}textarea{min-height:67px;resize:vertical}input:focus,textarea:focus,select:focus{border-color:#087bff;box-shadow:0 0 0 3px #087bff18}
     .row{display:flex;gap:7px;margin-top:9px}.btn{flex:1;min-width:0;border:1px solid #c9dcf7;border-radius:9px;background:white;color:#0765d5;padding:8px 9px;font-weight:700}.btn.primary{background:#087bff;border-color:#087bff;color:white}.btn.danger{color:#c7423d;border-color:#ffd2ce;flex:0 0 auto}.btn.small{flex:0 0 auto}.list{max-height:240px;overflow:auto;border:1px solid #e9edf3;border-radius:9px}.group{padding:7px 9px;border-bottom:1px solid #edf1f5}.group:last-child{border-bottom:0}.candidate{display:flex;gap:7px;padding:6px 0;align-items:flex-start;font-size:11px;overflow-wrap:anywhere}.candidate input{width:auto;margin:2px 0 0;flex:none}.candidate b{font-size:12px}.queueItem{padding:6px 0;border-bottom:1px solid #edf1f5;font-size:12px}.queueItem:last-child{border:0}.current{background:#eaf3ff;border-radius:7px;padding:6px}
     .log{max-height:135px;overflow:auto;padding:9px;background:#162235;color:#dceaff;border-radius:9px;white-space:pre-wrap;font:11px/1.5 Consolas,monospace}
+    .hourlyTimer{margin:8px 0;padding:9px 10px;background:#eaf3ff;border-radius:9px}.hourlyClock{display:block;color:#135fae;font-size:26px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums}
     .panel.editing .list{max-height:none;overflow:visible}.panel.editing .group{padding:15px 14px}.panel.editing input[data-edit-id]{padding:11px 12px;font-size:14px;margin:5px 0 10px;min-height:42px}.panel.editing .candidate{font-size:12px}.settingsToggle{float:right;margin:0 0 6px 8px;padding:5px 9px;border:1px solid #c9dcf7;border-radius:7px;color:#0765d5;background:#fff;font-size:12px}.settingsSummary{clear:both;color:#697789;font-size:12px}.panel.editing .body{scrollbar-gutter:stable}
   </style>`;
 
@@ -581,6 +582,37 @@
   }
   function hourlySchedule() {
     return GM_getValue(STORE_KEY + ':hourly', null);
+  }
+  function hourlyTiming(hourly) {
+    const seconds = Math.max(0, Math.ceil((hourly.nextAt - Date.now()) / 1000));
+    const countdown = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+      .map(part => String(part).padStart(2, '0')).join(':');
+    const account = accountName();
+    let waiting = '';
+    if (account && account !== hourly.account) waiting = '等待切回授权账户';
+    else if (state.stage === 'await_payment') waiting = '等待本轮扫码支付';
+    else if (['needs_review','paused','awaiting_consent'].includes(state.stage)) waiting = '等待核对当前队列';
+    else if (state.stage === 'scanning') waiting = '正在扫描本轮订单';
+    else if (busy || reloadRequested || !['idle','ready','complete'].includes(state.stage)) waiting = '等待本轮处理完毕';
+    else if (!onList()) waiting = '等待返回标准订单列表';
+    else if (!account) waiting = '等待授权账户加载';
+    const scheduled = new Date(hourly.nextAt).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
+    const status = seconds > 0
+      ? '计划扫描时间 ' + scheduled + (waiting ? ' · ' + waiting : '')
+      : '已到扫描时间 · ' + (waiting || '即将开始扫描');
+    return {countdown, status};
+  }
+  function updateHourlyTiming() {
+    if (!open) return;
+    const clock = shadow.getElementById('hourlyCountdown');
+    if (!clock) return;
+    const hourly = hourlySchedule();
+    clock.parentElement.hidden = !hourly;
+    if (!hourly) return;
+    const {countdown, status} = hourlyTiming(hourly);
+    clock.textContent = countdown;
+    const statusLine = shadow.getElementById('hourlyCountdownStatus');
+    if (statusLine.textContent !== status) statusLine.textContent = status;
   }
   function requireHourly(id, account) {
     const hourly = hourlySchedule();
@@ -1387,13 +1419,9 @@
     const hourlyLocked = hourly || busy ? 'disabled' : '';
     const canScan = !hourly && ['idle', 'ready', 'complete'].includes(state.stage);
     const namesEditable = !hourly && canEditNames();
-    const hourlyStatus = !hourly ? '未开启' : accountName() && accountName() !== hourly.account
-      ? '等待切回授权账户' : state.stage === 'needs_review' || state.stage === 'paused'
-        ? '等待核对当前队列' : Date.now() >= hourly.nextAt
-          ? '到达扫描时间，等待标准订单列表及当前队列空闲'
-          : '下次扫描 ' + new Date(hourly.nextAt).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
     const hourlyCard = `<div class="card"><div class="title">每小时自动追投</div>
-      <div class="muted">${esc(hourlyStatus)}${hourly ? ' · ' + esc(hourly.account) + ' · ' + parseNames(hourly.names).length + ' 个名称' : ''}</div>
+      <div class="muted">${hourly ? esc(hourly.account) + ' · ' + parseNames(hourly.names).length + ' 个名称' : '未开启'}</div>
+      ${hourly ? '<div class="hourlyTimer"><div class="muted">距下一轮扫描</div><span class="hourlyClock" id="hourlyCountdown" role="timer"></span><div class="muted" id="hourlyCountdownStatus" role="status"></div></div>' : ''}
       <label>最低直接成交 ROI<input id="hourlyMinimum" inputmode="decimal" value="${esc(hourlySettings.minimum)}" ${hourlyLocked}></label>
       <label>统一追投预算（元）<input id="hourlyBudget" type="number" min="200" max="300000" step="100" value="${esc(hourlySettings.budget)}" ${hourlyLocked}></label>
       <label>统一投放目标<select id="hourlyBidMode" ${hourlyLocked}>${bidModeOptions(hourlySettings.bidMode, '', true, false)}</select></label>
@@ -1429,13 +1457,14 @@
     if (item?.submittedAt && ['await_result','await_payment','needs_review','paused'].includes(state.stage)) {
       action += '<div class="hint">如已付款但未识别，请先在平台核对新订单名称、预算及付款状态，返回标准订单列表后人工确认。此操作会跳过本单的自动核验。</div><div class="row"><button class="btn" id="manualPaid">已人工核实付款，完成本单</button></div>';
     }
-    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.18 · 首笔同名订单决定 ROI 入选 · 来源 ID 定位 · 扫码 / 免验证支付</small></div><button id="min" title="最小化">−</button></div><div class="body">
+    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.19 · 首笔同名订单决定 ROI 入选 · 来源 ID 定位 · 扫码 / 免验证支付</small></div><button id="min" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="title">账户与进度</div><div class="muted">${esc(state.account || accountName() || '尚未锁定账户')}</div><div class="status">${esc({idle:'等待查找来源订单',scanning:'正在扫描第 '+state.pageCount+' 页',ready:filtering ? (selectedCount ? '已预选当天符合条件的订单，请核对' : '当天没有订单符合筛选条件') : '已预选各名称最靠前的订单，请核对',locating:'正在定位来源订单',awaiting_consent:'等待核对本轮剩余订单',opening:'正在打开“再来一单”',review:approvedFor(item) ? '正在核对新单并自动提交' : '等待核对本单并提交',submitting:'已点击提交，正在核实平台结果',await_result:'已提交，持续等待支付结果',await_payment:'等待你扫码支付',verifying_payment:'支付后核对并返回列表',returning:'正在返回标准订单列表',refreshing:'每 10 笔自动刷新，加载后继续',needs_review:'已暂停，需核对当前结果',paused:'已暂停',complete:'队列全部完成'}[state.stage] || state.stage)}</div>${item ? `<div class="hint">新单：${esc(targetName(item))} · 追投预算 ¥${esc(targetBudget(item))}<br>来源：${esc(item.name)} · ${esc(item.id)} · 原预算 ¥${esc(item.budget)}<br>${esc(bidSummary(item))}${state.reviewAmount != null ? ' · 本单需支付 ¥'+esc(state.reviewAmount) : ''}</div>` : ''}${action}</div>
       ${hourlyCard}
       <div class="card"><button id="toggleSettings" class="settingsToggle">${expanded ? '收起设置' : '展开设置'}</button><div class="title">来源订单与新单设置</div>${!expanded ? `<div class="settingsSummary">${state.queue.length ? '本轮已锁定 '+state.queue.length+' 单，新名称和追投预算可在下方队列查看。' : '展开后扫描订单、编辑新名称和追投预算。'}</div>` : ''}<div style="display:${expanded ? 'block' : 'none'};clear:both"><div class="muted">每行一个完整名称。本次清单可临时删改，需要完整清单时点击“从名称库恢复”；长期增删请进入“管理名称库”并保存。首次扫描从第一页找齐，执行时优先按记录页码和来源 ID 定位。</div><textarea id="names" placeholder="增香液-12&#10;增香液-13&#10;增香液-14" ${namesEditable?'':'disabled'}>${esc(namesDraft)}</textarea><div class="row"><button class="btn" id="restoreLibraryNames" ${namesEditable?'':'disabled'}>从名称库恢复</button><button class="btn" id="toggleNameLibrary" ${namesEditable?'':'disabled'}>${nameLibraryOpen?'收起名称库':'管理名称库'}（${libraryCount}）</button></div><div class="row"><button class="btn" id="saveDefaultNames" ${namesEditable?'':'disabled'}>当前清单加入名称库</button><button class="btn" id="scan" ${namesEditable?'':'disabled'}>扫描订单</button>${!hourly && state.stage === 'scanning' ? '<button class="btn danger" id="cancelScan">停止扫描</button>' : ''}</div>${nameLibraryEditor}<label>最低直接成交 ROI<input id="roiMinimum" type="text" inputmode="decimal" value="${esc(state.roiMinimum)}" placeholder="例如 2.0，留空按名称扫描" ${busy || !canScan ? 'disabled' : '' }></label><div class="muted">填写后，仅查今天创建的订单。按列表顺序，每个名称只检查第一笔；第一笔必须消耗完成且直接成交 ROI 达标，后续同名订单不能替代。</div>${state.matches.length || state.scanComplete ? `<div class="muted" style="margin:8px 0">已扫描 ${state.pageCount} 页，找到 ${state.matches.length}/${names.length} 个名称</div>${batchEditor}<div class="list">${selected}</div>${!hourly && state.stage === 'ready' && selectedCount ? `<div class="hint">请核对本轮 ${selectedCount} 单的来源编号、新订单名称、追投预算、投放目标和出价。<span id="targetTotal">${totalBudget == null ? '请检查新名称、预算及目标出价' : '追投预算合计 ¥' + totalBudget.toFixed(2)}</span>。点击开始表示你已阅读并同意《微信视频号企业账号加热功能服务协议》及页面显示的《成本保障规则》（如有）；授权助手逐单核实新单金额、勾选协议并提交及支付。平台要求扫码时等待你扫码；显示“免验证提交”时直接提交付款，核对成功后继续下一单。</div>` : ''}<div class="row"><button class="btn primary" id="start" ${!namesEditable || state.stage !== 'ready' || !selectedCount ? 'disabled' : ''}>已核对并同意协议，授权本轮提交及支付</button></div>` : ''}</div>
       </div><div class="card"><div class="title">逐单队列</div>${queue || '<div class="muted">尚未选择来源订单</div>'}<div class="row"><button class="btn danger" id="pause" ${!['locating','awaiting_consent','opening','review','await_result','await_payment'].includes(state.stage) ? 'disabled' : ''}>暂停</button><button class="btn" id="reset" ${hourly ? 'disabled' : ''}>清空队列</button></div></div>
       <div class="card"><div class="title">执行记录</div><div class="log">${esc(state.logs.slice(-35).join('\n') || '尚无记录')}</div><div class="row"><button class="btn" id="copy">复制记录</button></div></div>
       </div></div>`;
+    updateHourlyTiming();
     shadow.getElementById('launch').onclick = () => { open = true; render(); };
     shadow.getElementById('min').onclick = () => { open = false; nameLibraryOpen = false; render(); };
     shadow.getElementById('scan').onclick = () => scan();
@@ -1534,6 +1563,9 @@
   }
   render();
   setInterval(tick, 2500);
-  window.addEventListener('focus', tick);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  setInterval(updateHourlyTiming, 1000);
+  window.addEventListener('focus', () => { updateHourlyTiming(); tick(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { updateHourlyTiming(); tick(); }
+  });
 })();

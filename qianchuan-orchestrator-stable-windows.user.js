@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.23
+// @version      0.2.24
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.23';
+  const VERSION = '0.2.24';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -3919,6 +3919,7 @@
           if (!check) throw new Error('找不到素材勾选框：' + id);
           return {
             id: id,
+            name: exactText(cells[1]).replace(/\s*素材ID[：:]\s*\d+[\s\S]*$/, '').trim(),
             row: tr,
             check: check,
             source: exactText(cells[hi.source]),
@@ -4492,7 +4493,7 @@
           genderVerified: true };
       }
 
-      async function submitGroup(items) {
+      async function submitGroup(items, manualRetry = null) {
         var cfg = state.config;
         var drawer = context('creative').drawer;
         if (items.length < 1 || items.length > 20) throw new Error('单组素材数量越界');
@@ -4534,6 +4535,7 @@
         });
         var acceptedIds = modalAudit.acceptedIds;
         var skippedIds = modalAudit.skippedIds;
+        if (manualRetry && !sameIds(acceptedIds, manualRetry.ids)) throw new Error('千川未接收完整原素材清单，未重投');
         if (skippedIds.length) addLog('千川明确过滤' + skippedIds.length + '条不符合条件素材：' + skippedIds.join('、') + '；本组按弹窗实际接收的' + acceptedIds.length + '条提交');
         function assertModalSelection() {
           var current = rowsNow();
@@ -4550,7 +4552,7 @@
           }
           throw new Error('千川过滤后素材表勾选与追投弹窗不一致，禁止提交');
         }
-        var name = taskName(state.currentRun.groups.length + 1);
+        var name = manualRetry?.name || taskName(state.currentRun.groups.length + 1);
         var budgetInput, hoursInput, nameInput, liveFields;
         if (cfg.planKind === 'live') {
           liveFields = await fillLiveModal(modal, name);
@@ -4595,6 +4597,7 @@
         var record = {
           name: name,
           ids: acceptedIds,
+          materials: acceptedIds.map(id => ({ id, name: items.find(item => item.id === id)?.name || '' })),
           count: acceptedIds.length,
           platformSkippedIds: skippedIds,
           budget: cfg.budget,
@@ -4664,6 +4667,7 @@
               if (!formReady(submit)) throw new Error('提交前弹窗参数或按钮已变化');
               record.status = 'submitting';
               record.submitAttempts = 1;
+              if (manualRetry) delete state.currentRun.manualRetry;
               saveJournal();
               clicked = true;
             });
@@ -4680,6 +4684,7 @@
               if (!formReady(freshSubmit)) throw new Error('重试前弹窗参数或按钮已变化');
               record.status = 'submitting';
               record.submitAttempts = 1;
+              if (manualRetry) delete state.currentRun.manualRetry;
               saveJournal();
               clicked = true;
             });
@@ -4728,6 +4733,7 @@
           addLog('第' + state.currentRun.groups.length + '组：页面显示操作成功');
         } catch (error) {
           if (!clicked) {
+            if (manualRetry) state.currentRun.manualRetry = manualRetry;
             if (state.currentRun.groups[state.currentRun.groups.length - 1] === record) {
               state.currentRun.groups.pop();
               saveJournal();
@@ -6278,6 +6284,7 @@
           rowsNow();
           setPhase('逐页追投');
           try {
+            await retryOriginalChaseMaterials(run);
             run.stopReason = run.groups.some(group => group.uiSuccess && group.roiBoundary) ?
               '本轮已提交跨过 ROI 阈值的一组；只核查提交结果' :
               (cfg.mode === 'roi' ? await runRoi() : await runDate());
@@ -6571,6 +6578,76 @@
         }
       }
 
+      function pendingChaseReview(target) {
+        if (!target || state.busy || state.refreshing) return null;
+        const point = chaseCheckpoint(target);
+        const run = point && journal.runs.find(r => r.id === point.runId && matchingTarget(r, target));
+        if (!run || run.manuallyClosed || run.manualRetry || !run.groups.length) return null;
+        const group = run.groups[run.groups.length - 1];
+        if (group.uiSuccess || !(group.status === 'uncertain' || (group.status === 'submitting' && group.submitAttempts > 0)) ||
+            !group.name || !Number.isInteger(group.page) || group.page !== point.page ||
+            !group.ids?.length || !group.ids.every(id => /^\d+$/.test(id)) || new Set(group.ids).size !== group.ids.length ||
+            !run.groups.slice(0, -1).every(item => item.uiSuccess && !['possible_duplicate', 'mismatch'].includes(item.status))) return null;
+        return { runId: run.id, groupNo: run.groups.length, name: group.name, page: group.page,
+          ids: [...group.ids], materials: group.materials || [] };
+      }
+
+      function resolveChaseReview(target) {
+        if (!['submitted', 'retry'].includes(target.action)) throw new Error('未识别的人工确认操作');
+        const active = loadRun();
+        const step = active?.steps[active.idx];
+        const decision = step?.chaseDecision;
+        if (active?.status !== 'running' || !matchingTarget(chaseReviewTarget(active), target) ||
+            decision?.id !== target.id || decision.action !== target.action) throw new Error('人工确认已失效，请重新核对');
+        const run = journal.runs.find(r => r.id === target.runId && matchingTarget(r, target));
+        if (run?.manualReviews?.some(item => item.id === target.id && item.action === target.action)) {
+          if (target.action === 'submitted' && chaseCheckpoint(target)?.runId === run.id) setChaseCheckpoint(target, null);
+          return { action: target.action };
+        }
+        const review = pendingChaseReview(target);
+        if (!review || review.runId !== target.runId || review.name !== target.name ||
+            review.page !== target.page || !sameIds(review.ids, target.ids)) throw new Error('待核对素材已变化，请重新核对');
+        const group = run.groups[run.groups.length - 1];
+        (run.manualReviews ||= []).push({ id: target.id, action: target.action, group: {...group}, at: new Date().toISOString() });
+        if (target.action === 'submitted') {
+          group.uiSuccess = true;
+          group.status = 'manual_confirmed';
+          run.status = 'manual_completed';
+          run.stopReason = '人工确认第 ' + review.groupNo + ' 组已追投，继续下一步';
+        } else {
+          run.manualRetry = { name: group.name, page: group.page, ids: [...group.ids] };
+          run.groups.pop();
+          run.status = 'needs_review';
+          run.stopReason = '人工确认第 ' + review.groupNo + ' 组未追投，准备从原素材续跑';
+        }
+        saveJournal();
+        if (target.action === 'submitted') setChaseCheckpoint(target, null);
+        return { action: target.action };
+      }
+
+      async function retryOriginalChaseMaterials(run) {
+        const retry = run.manualRetry;
+        if (!retry) return;
+        const cfg = state.config;
+        const bundle = cfg.planKind === 'live' ? await waitForLiveStatusPage() : await waitForProductRowsReady();
+        if (pageNumber(bundle.drawer) !== retry.page) throw new Error('请回原素材第 ' + retry.page + ' 页后继续');
+        const items = retry.ids.map(id => bundle.rows.find(item => item.id === id));
+        if (items.some(item => !item)) {
+          throw new Error('原素材已不在第 ' + retry.page + ' 页：' + retry.ids.filter((_, i) => !items[i]).join('、'));
+        }
+        if (cfg.mode === 'roi' && cfg.roiStrategy === 'strict' &&
+            items.some(item => item.roi === null || item.roi < cfg.roiThreshold)) {
+          throw new Error('原素材的 ROI 已变化，无法按原规则重投：' +
+            items.filter(item => item.roi === null || item.roi < cfg.roiThreshold).map(item => item.id).join('、'));
+        }
+        if (cfg.mode === 'date' && items.some(item => item.date < cfg.startDate || item.date > cfg.endDate)) {
+          throw new Error('原素材已不符合本轮日期范围');
+        }
+        await selectRows(bundle, items, 0);
+        await submitGroup(items, retry);
+        await clearSubmittedSelection(items, retry.page, []);
+      }
+
       function productChaseZeroVideoTasks(run) {
         if (run.planKind !== 'product' || run.status !== 'needs_review' || run.manuallyClosed ||
             run.executionError || run.incomplete || run.verifyIncomplete || run.verifyDeferred) return [];
@@ -6599,6 +6676,7 @@
         return { busy: state.busy, refreshing: state.refreshing, open: state.open !== false, phase: state.phase,
           lock: cfg.accountId ? { accountId: cfg.accountId, planId: cfg.planId, planName: cfg.planName, planKind: cfg.planKind } : null,
           checkpoint: cp ? { runId: cp.runId, page: cp.page } : null,
+          review: pendingChaseReview(chaseReviewTarget(loadRun())),
           currentRun: autoRunSummary(state.currentRun), lastRun: autoRunSummary(runs[runs.length - 1]),
           refreshPending: !!GM_getValue(REFRESH_KEY, null) };
       }, {
@@ -6630,6 +6708,7 @@
           await start(true);
           return { phase: state.phase, run: autoRunSummary(state.currentRun) };
         },
+        resolveReview: resolveChaseReview,
         recheckRound: target => recheckPending(target),
         inspect: function () {
           readFormSnapshot();
@@ -6665,7 +6744,7 @@
     if (!status) throw new Error(HELPERS[name].label + '初始化失败，请查看该助手面板');
     return status;
   }
-  const MUTATING_COMMANDS = new Set(['startFirst', 'start', 'execute', 'resume']);
+  const MUTATING_COMMANDS = new Set(['startFirst', 'start', 'execute', 'resume', 'resolveReview']);
   function sendCommand(name, cmd, args, checkpoint) {
     const run = checkStop();
     const step = run.steps[run.idx];
@@ -6871,6 +6950,19 @@
 
     async chase(step) {
       const target = operationContext(step);
+      if (step.chaseDecision) {
+        const decision = step.chaseDecision;
+        const { result } = await helperCall('chase', 'resolveReview', { ...target, ...decision }, 30000,
+          { sub: 'started' });
+        if (result.action === 'submitted') {
+          await closeHelper('chase');
+          return { note: '人工确认第 ' + decision.groupNo + ' 组已追投，继续下一步' };
+        }
+        await openChasePage(step);
+        await helperCall('chase', 'lock', target, 60000);
+        sendCommand('chase', 'resume', { ...target, runId: decision.runId }, { sub: 'started', chaseDecision: null });
+        return await monitorChase(target);
+      }
       if (step.sub === 'started') {
         let restored = await waitHelper('chase');
         if (!restored.busy && !restored.refreshing && !restored.refreshPending && !matchingTarget(restored.lastRun, target)) {
@@ -7058,6 +7150,7 @@
           const cur = run.steps[run.idx];
           cur.status = result?.skipped ? 'skipped' : 'done';
           cur.sub = '';
+          delete cur.chaseDecision;
           cur.note = result && result.note || '';
           cur.endedAt = Date.now();
           runLog(run, (result?.skipped ? '跳过：' : '完成：') + cur.title + (cur.note ? ' —— ' + cur.note : ''));
@@ -7112,6 +7205,46 @@
   }
 
   // ----------------------------- 报告 -----------------------------
+  function chaseReviewTarget(active) {
+    const step = active?.steps[active.idx];
+    if (active?.tab !== TAB || active.dryRun !== false || step?.kind !== 'chase' ||
+        step.sub !== 'started' || urlAccount() !== step.accountId) return null;
+    return { accountId: step.accountId, planId: step.planId, orchestrationId: active.id + ':' + step.code };
+  }
+
+  function currentChaseReview(run) {
+    if (location.origin !== QC || run?.status !== 'error' || !chaseReviewTarget(run)) return null;
+    try {
+      mountHelpers();
+      return helperStatus('chase')?.review || null;
+    } catch (_) { return null; }
+  }
+
+  function queueChaseManualDecision(event, action) {
+    if (!event.isTrusted) return;
+    const run = loadRun();
+    const review = currentChaseReview(run);
+    if (!review) return;
+    const description = '第 ' + review.groupNo + ' 组\n任务：' + review.name + '\n素材 ID：' + review.ids.join('、');
+    const message = action === 'submitted'
+      ? '确认这组素材已经在千川追投成功，并进入总控的下一步？'
+      : '确认这组素材在千川没有成功提交，并从这组素材重新追投？';
+    if (!confirm(message + '\n\n' + description)) return;
+    const step = run.steps[run.idx];
+    step.chaseDecision = { id: crypto.randomUUID(), action, ...review };
+    step.status = 'pending';
+    step.note = '';
+    step.resumes = 0;
+    step.startedAt = Date.now();
+    run.status = 'running';
+    run.error = null;
+    run.phase = action === 'submitted' ? '正在保存人工确认结果' : '正在恢复原素材追投';
+    runLog(run, '人工确认第 ' + review.groupNo + ' 组' + (action === 'submitted' ? '已追投' : '未追投') +
+      '，素材 ID：' + review.ids.join('、'));
+    saveRun(run);
+    mainLoop();
+  }
+
   function reportText(run) {
     if (!run) return '尚无运行记录';
     const icon = { done: '✓', skipped: '–', error: '✗', running: '…', pending: '○' };
@@ -7123,6 +7256,12 @@
       if (run.error.helperPhase) lines.push('助手当时状态：' + run.error.helperPhase);
       lines.push('时间：' + stamp(run.error.at), '页面：' + run.error.url);
     }
+    const review = currentChaseReview(run);
+    if (review) lines.push('', '待人工核对第 ' + review.groupNo + ' 组，原素材第 ' + review.page + ' 页',
+      '任务名称：' + review.name, ...review.ids.map(id => {
+        const name = review.materials.find(item => item.id === id)?.name;
+        return id + (name ? '  ' + name : '');
+      }));
     lines.push('', '步骤：');
     run.steps.forEach(s => lines.push(icon[s.status] + ' ' + s.code + ' ' + s.title + (s.note ? ' —— ' + s.note : '')));
     lines.push('', '日志（最近 80 条）：', ...run.logs.slice(-80));
@@ -7168,6 +7307,7 @@
     const run = loadRun();
     const onQc = location.origin === QC;
     const status = run ? run.status : '';
+    const review = currentChaseReview(run);
     const mine = run && run.tab === TAB;
     const oldBody = shadow.querySelector('.body');
     const scroll = oldBody ? oldBody.scrollTop : 0;
@@ -7199,6 +7339,18 @@
     } else if (status === 'running') {
       actions = `<div class="row"><button class="btn danger" id="stop">停止总控</button>${!mine && onQc && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) ? '<button class="btn" id="take">在本标签页继续</button>' : ''}</div>
         ${!mine ? `<div class="warn">${run.tab ? '流程由另一个千川标签页执行中。' : '等待新打开的千川标签页接管…'}</div>` : ''}`;
+    } else if (review) {
+      const materials = review.ids.map(id => {
+        const name = review.materials.find(item => item.id === id)?.name;
+        return `<li>${esc(id)}${name ? ' · ' + esc(name) : ''}</li>`;
+      }).join('');
+      actions = `<div class="card" style="margin-top:8px;overflow-wrap:anywhere">
+        <div class="eyebrow">第 ${esc(review.groupNo)} 组 · ${esc(review.ids.length)} 条待核对素材</div>
+        <div class="muted">原素材第 ${esc(review.page)} 页 · 任务 ${esc(review.name)}</div><ul>${materials}</ul>
+        <div class="muted">在千川调控列表按任务名核对，确认后选择下方操作。</div>
+        <div class="row"><button class="btn primary" id="chase-confirm">确认已追投，继续下一步</button>
+        <button class="btn" id="chase-retry">确认未追投，从原素材继续</button></div>
+        <div class="row"><button class="btn danger" id="abandon">结束本次运行</button></div></div>`;
     } else if (status === 'error' && run.tabTransfer) {
       actions = `<div class="row">${!onQc || run.tabLauncher === TAB ? '<button class="btn primary" id="retry-transfer">继续打开账户</button>' : ''}<button class="btn danger" id="abandon">结束本次运行</button></div>`;
     } else if (status === 'error') {
@@ -7267,6 +7419,8 @@
       saveRun(run);
       accountTabs.sync();
     };
+    if ($('chase-confirm')) $('chase-confirm').onclick = event => queueChaseManualDecision(event, 'submitted');
+    if ($('chase-retry')) $('chase-retry').onclick = event => queueChaseManualDecision(event, 'retry');
     if ($('retry')) $('retry').onclick = event => {
       if (!event.isTrusted) return;
       const run = loadRun();

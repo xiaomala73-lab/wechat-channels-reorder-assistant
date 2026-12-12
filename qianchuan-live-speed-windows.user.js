@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         千川直播定时一键调速助手
 // @namespace    local.qianchuan.live-speed-scheduler
-// @version      1.2.11
-// @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-windows.user.js
-// @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-windows.user.js
+// @version      1.3.3
+// @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
+// @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
 // @description  当前直播计划定时调速；提交后容忍后台页面延迟，自动多次核对已建任务，禁止重复提交
 // @match        https://qianchuan.jinritemai.com/overall-prom*
 // @run-at       document-idle
+// @sandbox      DOM
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -241,7 +242,8 @@
     const u = urlContext();
     if (!u.detail) throw new Error('当前不是计划详情页');
     const drawer = one(document.querySelectorAll('.ad-detail-wrapper'), '直播计划详情');
-    if (!drawer.innerText.includes('计划ID：' + u.planId) && !drawer.innerText.includes('计划ID: ' + u.planId)) {
+    const planIds = Array.from(drawer.innerText.slice(0, 650).matchAll(/计划\s*ID\s*[：:]\s*(\d+)\b/gi), match => match[1]);
+    if (planIds.length !== 1 || planIds[0] !== u.planId) {
       throw new Error('计划详情 ID 与网址不一致');
     }
     const name = text(drawer.querySelector('[class*="title-"]')) || '';
@@ -500,14 +502,17 @@
         '当前计划的一键调速任务入口加载', 20000);
       await click(currentChart, '查看当前计划调控任务');
     }
+    let detailError = '';
     const drawer = await wait(() => {
       try {
         const d = detailIdentity();
         const lock = state.run && ['scheduled', 'submitting', 'needs_review'].includes(state.run.status) ? state.run : state.lock;
         if (d.planId !== lock.planId) return null;
         return d.drawer.querySelector('[id$="-panel-uni_task_center"]') ? d.drawer : null;
-      } catch (_) { return null; }
-    }, '当前计划调控页', 20000);
+      } catch (error) { detailError = error.message; return null; }
+    }, '当前计划调控页', 20000).catch(error => {
+      throw new Error(error.message + (detailError ? '；' + detailError : '；调控面板尚未就绪'));
+    });
     const speed = await wait(() => {
       const option = Array.from(drawer.querySelectorAll('.main-vmok-plugin-oc-radio-group-item'))
         .find(x => visible(x) && text(x) === '一键调速');
@@ -771,7 +776,9 @@
     run.pending = null;
     run.lastTodayCents = scan.totalCents;
     run.nextAt = hit.createdAt + run.intervalMinutes * 60000;
-    if (state.stopAfterSubmit) {
+    if (run.firstOnly) {
+      stopRun('首轮任务 ' + hit.id + ' 已核对，后续由人工操作', 'complete');
+    } else if (state.stopAfterSubmit) {
       stopRun('当前提交已核对成功，按停止请求结束自动续投');
     } else if (scan.totalCents + run.budgetCents > run.capCents) {
       stopRun('当前计划今日已安排 ' + yuan(scan.totalCents) + ' 元，下一次将超过上限 ' + yuan(run.capCents) + ' 元', 'complete');
@@ -803,7 +810,9 @@
       createdAt: hit.createdAt, source: 'existing' });
     run.lastTodayCents = scan.totalCents;
     run.nextAt = hit.createdAt + run.intervalMinutes * 60000;
-    if (scan.totalCents + run.budgetCents > run.capCents) {
+    if (run.firstOnly) {
+      stopRun('已核对现有调控任务 ' + hit.id + '，无需重复创建首轮', 'complete');
+    } else if (scan.totalCents + run.budgetCents > run.capCents) {
       stopRun('已找到调控中任务 ' + hit.id + '；下一次将超过当日上限', 'complete');
     } else if (localDay(new Date(run.nextAt)) !== run.day) {
       stopRun('已找到调控中任务 ' + hit.id + '；下次调控时间已跨日', 'complete');
@@ -886,6 +895,45 @@
     await waitSubmittedModal(modal);
     await verifyPending();
   }
+  function speedPromotionPopup() {
+    const selector = 'dialog[open],[role="dialog"],[role="alertdialog"],.main-vmok-plugin-modal__wrap,' +
+      '.tools-vmok-plugin-modal__wrap,.overall-release-modal-v2-wrap,.overall-star-material-guide-modal-wrap,.star-aigc-montage-modal';
+    const words = el => (text(el) + ' ' + (el.getAttribute?.('alt') || '') + ' ' + Array.from(el.querySelectorAll('img[alt]')).map(img => img.getAttribute('alt') || '').join(' ')).replace(/\s+/g, '');
+    const known = el => /全店托管重磅升级|单号单账户升级多号多账户投放|立即开启全店托管/.test(words(el));
+    const roots = new Set(Array.from(document.querySelectorAll(selector)).filter(visible));
+    // 无语义角色的宣传浮层，仅从已识别标题向上寻找 fixed 容器；普通页面横幅不算弹窗。
+    for (const title of document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],img[alt]')) {
+      if (!visible(title) || !known(title) || text(title).length > 150) continue;
+      const dialog = title.closest(selector);
+      if (dialog && visible(dialog)) { roots.add(dialog); continue; }
+      for (let parent = title.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (getComputedStyle(parent).position === 'fixed' && visible(parent)) { roots.add(parent); break; }
+      }
+    }
+    const blocked = /验证码|滑块|安全验证|人机验证|扫码|登录失效|重新登录|会话过期|权限不足|访问受限|平台风控|新建调控任务|新建追投任务|编辑预算|确认删除|确认提交|确认支付|支付密码/;
+    if (Array.from(roots).some(el => blocked.test(words(el)))) return null;
+    return Array.from(roots).find(known) || null;
+  }
+  function refreshSpeedPromotion(run) {
+    if (state.reloading) return true;
+    if (!run || run.owner !== tabToken || run.status !== 'scheduled' || run.pending ||
+        state.stopRequested || run.day !== localDay() || Date.now() < run.nextAt) return false;
+    if (!speedPromotionPopup()) return false;
+    assertLease();
+    if (urlContext().accountId !== run.accountId) throw new Error('推广弹窗出现时账户已变化，未刷新或提交');
+    if (Date.now() - run.nextAt > LATE_MS) throw new Error('推广弹窗恢复已超过本轮5分钟窗口，未自动补投');
+    const previous = run.promotionRefresh?.nextAt === run.nextAt ? run.promotionRefresh.attempts : 0;
+    if (previous >= 2) throw new Error('本轮推广弹窗刷新两次后仍出现，请人工处理；尚未提交本轮');
+    run.promotionRefresh = { nextAt: run.nextAt, attempts: previous + 1, requestedAt: Date.now() };
+    run.refreshRequestedFor = run.nextAt;
+    run.refreshCompletedFor = 0;
+    phase('检测到全店托管推广弹窗，刷新网页后继续本轮调控');
+    log('保存原计划和轮次，因推广弹窗刷新第 ' + (previous + 1) + ' 次；不点击推广入口');
+    saveRun(); // 提交状态、原定时间、预算及已确认任务均保留，不创建新轮次。
+    state.reloading = true;
+    location.reload();
+    return true;
+  }
   async function refreshBeforeNextRound(run) {
     assertLease();
     assertIdentity();
@@ -906,7 +954,8 @@
   }
   async function resumeAfterRefresh(run) {
     phase('网页已刷新，等待锁定计划和一键调速入口重新加载');
-    await wait(() => {
+    const ready = await wait(() => {
+      if (speedPromotionPopup()) return 'promotion';
       try {
         const row = assertIdentity().row;
         if (!row) return null;
@@ -916,12 +965,17 @@
           ?.querySelector('iconpark-icon[name="oc-icon-plus"]') : null;
       } catch (_) { return null; }
     }, '刷新后锁定计划和一键调速“+”入口', 30000);
+    if (ready === 'promotion' || speedPromotionPopup()) {
+      refreshSpeedPromotion(run);
+      return false;
+    }
     if (state.stopRequested) throw new Error('用户请求停止，未提交下一轮');
     if (Date.now() - run.nextAt > LATE_MS) throw new Error('刷新后错过预定时间超过 5 分钟；不自动补投');
     assertLease();
     run.refreshCompletedFor = run.nextAt;
     saveRun();
     log('网页刷新完成；已重新确认锁定计划和一键调速创建入口');
+    return true;
   }
   async function cycle(first, directFirst = false) {
     if (state.busy) return;
@@ -935,13 +989,15 @@
       if (!first && Date.now() - run.nextAt > LATE_MS) throw new Error('错过预定时间超过 5 分钟；不自动补投');
       if (!first && Date.now() < run.nextAt) return;
       if (!first) {
+        if (refreshSpeedPromotion(run)) return;
         if (run.refreshRequestedFor !== run.nextAt) {
           await refreshBeforeNextRound(run);
           return;
         }
-        if (run.refreshCompletedFor !== run.nextAt) await resumeAfterRefresh(run);
+        if (run.refreshCompletedFor !== run.nextAt && !await resumeAfterRefresh(run)) return;
       }
       if (state.stopRequested) throw new Error('用户请求停止，未提交下一轮');
+      if (!first && refreshSpeedPromotion(run)) return;
       await submitOnce(directFirst);
     } catch (error) {
       const message = error && error.message || String(error);
@@ -954,7 +1010,7 @@
       render();
     }
   }
-  async function start() {
+  async function start(firstOnly = false, orchestrationId = '') {
     if (state.busy) return;
     try {
       const saved = GM_getValue(RUN_KEY, null);
@@ -974,6 +1030,7 @@
       const run = {
         ...state.lock, ...form, owner: tabToken, day: localDay(), status: 'scheduled',
         startedAt: Date.now(), nextAt: Date.now(), confirmed: [], pending: null,
+        firstOnly: firstOnly === true, orchestrationId,
         lastTodayCents: 0, lastScanAt: 0, logs: [], reason: ''
       };
       state.run = run;
@@ -1165,7 +1222,9 @@
       run.pending = null;
       run.lastTodayCents = scan.totalCents;
       run.nextAt = hit.createdAt + run.intervalMinutes * 60000;
-      if (scan.totalCents + run.budgetCents > run.capCents) {
+      if (run.firstOnly) {
+        stopRun('首轮任务 ' + hit.id + ' 已核对，后续由人工操作', 'complete');
+      } else if (scan.totalCents + run.budgetCents > run.capCents) {
         stopRun('已核对任务 ' + hit.id + '；下一次将超过当日上限', 'complete');
       } else if (localDay(new Date(run.nextAt)) !== run.day) {
         stopRun('已核对任务 ' + hit.id + '；下次调控时间已跨日', 'complete');
@@ -1210,7 +1269,7 @@
       recoverSubmitting();
       return;
     }
-    if (run.status !== 'scheduled' || state.busy) return;
+    if (run.status !== 'scheduled' || state.busy || run.firstOnly) return;
     const saved = GM_getValue(RUN_KEY, null);
     const plan = GM_getValue(planRunKey(run), null);
     if (!saved || saved.startedAt !== run.startedAt || saved.owner !== tabToken || saved.status !== 'scheduled' ||
@@ -1249,7 +1308,7 @@
     const countdown = displayNext ? durationText(displayNext - Date.now()) : '—';
     const remainingCents = run ? Math.max(0, run.capCents - (run.lastTodayCents || 0)) : null;
     shadow.innerHTML = css + `<button id="launch" class="launcher" title="点击展开，拖动调整位置" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%">调速助手</button>
-      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.2.11 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
+      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.3 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="eyebrow">锁定当前直播计划</div><div class="title">${esc(lock?.planName || '尚未锁定')}</div><div class="muted">账户 ${esc(lock?.accountId || '—')} · 计划 ${esc(lock?.planId || '—')}</div>${!urlContextSafeDetail() ? `<label class="field">当前页在投计划<select id="plan-choice" ${state.busy || active ? 'disabled' : ''}><option value="">请选择计划</option>${lockedOptions}</select></label>` : '<div class="hint">当前位于直播计划详情页，可直接锁定该计划。</div>'}<div class="row"><button class="btn" id="lock" ${state.busy || active ? 'disabled' : ''}>锁定当前计划</button></div></div>
       <div class="card"><div class="eyebrow">一键调速参数</div><div class="hint">调控工具：一键调速 · 调控方式：一键起量 · 起量探索目标：直播间购买</div><div class="grid"><label class="field">单次调控总预算（元）<input id="budget" type="number" min="0.01" step="0.01" value="${esc(cfg.budget)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">调控时长（小时）<input id="hours" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.hours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">续投间隔（小时）<input id="interval" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.intervalHours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">该计划当日上限（元）<input id="cap" type="number" min="0.01" step="0.01" value="${esc(cfg.dailyCap)}" ${state.busy || active ? 'disabled' : ''}></label></div><div class="hint">上限计入当前计划今天调控列表中的全部一键调速任务，包括人工创建的任务。下一次提交会超出上限时结束本轮。</div></div>
       <div class="card"><div class="eyebrow">执行</div><div class="hint warn">每天首次启动直接按设定预算和时长创建，首轮计入当日上限。提交后核对新任务和今日预算，再按设定间隔续投。当天再次启动时先核对任务。</div><div class="row"><button class="btn primary" id="start" ${state.busy || active ? 'disabled' : ''}>启动定时调速</button><button class="btn stop" id="stop" ${run && (['scheduled', 'submitting'].includes(run.status) || (state.busy && run.takeoverCheckPending)) ? '' : 'disabled'}>停止</button></div><div class="row"><button class="btn" id="takeover" ${state.busy || state.reloading || !state.lock ? 'disabled' : ''}>本机接管并核对今日任务</button></div><div class="hint">按千川今日最新的一键起量任务恢复倒计时。接管本浏览器中同一计划的定时，其他电脑的脚本独立运行。</div>${run && run.status === 'needs_review' && !run.takeoverCheckPending ? '<div class="row"><button class="btn" id="reconcile">核对已提交任务并恢复定时（不重提）</button></div>' : ''}</div>
@@ -1269,8 +1328,8 @@
     launcher.onclick = () => { if (!moved) { state.open = true; render(); } };
     shadow.getElementById('minimize').onclick = () => { state.open = false; render(); };
     shadow.getElementById('lock').onclick = chooseLock;
-    shadow.getElementById('start').onclick = start;
-    shadow.getElementById('takeover').onclick = () => takeoverLocal();
+    shadow.getElementById('start').onclick = event => { if (event.isTrusted) void start(); };
+    shadow.getElementById('takeover').onclick = event => { if (event.isTrusted) void takeoverLocal(); };
     shadow.getElementById('stop').onclick = requestStop;
     const choice = shadow.getElementById('plan-choice');
     if (choice) choice.onchange = e => { state.selectedId = e.target.value; };
@@ -1279,7 +1338,7 @@
       if (input) input.onchange = e => { cfg[key] = e.target.value; saveCfg(); };
     }
     const rec = shadow.getElementById('reconcile');
-    if (rec) rec.onclick = reconcile;
+    if (rec) rec.onclick = event => { if (event.isTrusted) void reconcile(); };
     shadow.getElementById('copy').onclick = () => { if (state.report) GM_setClipboard(state.report); };
     if (oldBody) shadow.querySelector('.body').scrollTop = state.panelScroll;
   }
@@ -1325,6 +1384,79 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) timerTick(); });
   window.addEventListener('pageshow', e => {
     if (e.persisted) { state.open = false; render(); timerTick(); }
+  });
+  function installQcAuto(name, statusFn, commands) {
+    const channel = 'qc-orchestrator-v2';
+    const scope = String(performance.timeOrigin);
+    let controller = '';
+    let last = null;
+    const reply = () => {
+      if (!controller) return;
+      let status;
+      try { status = statusFn(); }
+      catch (error) { status = { statusError: error.message }; }
+      window.postMessage({ channel, scope, type: 'status', name, at: Date.now(), lastCmd: last, ...status }, controller);
+    };
+    window.addEventListener('tampermonkey:message', event => {
+      const message = event.data;
+      if (!message || message.channel !== channel || message.scope !== scope || message.name !== name ||
+          typeof event.source !== 'string' || !event.source.startsWith('tampermonkey:')) return;
+      if (message.type === 'discover') {
+        if (last?.state === 'running' && controller !== event.source) return;
+        controller = event.source;
+        reply();
+        return;
+      }
+      if (message.type !== 'command' || event.source !== controller || typeof message.id !== 'string' ||
+          last?.id === message.id || last?.state === 'running') return;
+      const command = Object.hasOwn(commands, message.cmd) ? commands[message.cmd] : null;
+      last = { id: message.id, cmd: message.cmd, state: 'running' };
+      reply();
+      void (async () => {
+        try {
+          if (!command) throw new Error('未知指令：' + message.cmd);
+          const result = await command(message.args || {});
+          last = { ...last, state: 'done', result: result ?? null };
+        } catch (error) {
+          last = { ...last, state: 'error', error: error.message || String(error) };
+        }
+        reply();
+      })();
+    });
+    setInterval(reply, 700);
+  }
+
+  function autoRunSummary(r) {
+    return r ? { status: r.status, owner: r.owner, ownTab: r.owner === tabToken, accountId: r.accountId,
+      planId: r.planId, planName: r.planName, day: r.day, startedAt: r.startedAt, nextAt: r.nextAt || 0,
+      confirmed: (r.confirmed || []).length, orchestrationId: r.orchestrationId || '', firstOnly: !!r.firstOnly, pending: r.pending ? r.pending.name : '',
+      reason: r.reason || '', lastTodayCents: r.lastTodayCents || 0 } : null;
+  }
+  installQcAuto('speed', () => ({
+    busy: state.busy, reloading: state.reloading, open: state.open, phase: state.phase,
+    lock: state.lock, today: localDay(), run: autoRunSummary(state.run)
+  }), {
+    lock: ({ accountId, planId }) => {
+      state.open = true;
+      render();
+      if (urlContext().accountId !== accountId) throw new Error('调速助手账户不一致');
+      if (activeRun(state.run)) throw new Error('已有未结束的一键调速轮次');
+      state.lock = null;
+      if (state.busy) throw new Error('调速助手正在执行，不能锁定');
+      if (planId) state.selectedId = String(planId);
+      chooseLock();
+      if (!state.lock || (planId && state.lock.planId !== String(planId))) throw new Error(state.phase || '锁定失败');
+      return { lock: state.lock };
+    },
+    startFirst: async ({ accountId, planId, orchestrationId }) => {
+      if (state.busy || activeRun(state.run)) throw new Error('调速助手有运行中的轮次');
+      if (!orchestrationId || state.lock?.accountId !== accountId || state.lock?.planId !== planId) throw new Error('调速账户、计划或运行标识不一致');
+      await start(true, orchestrationId);
+      if (state.run?.orchestrationId !== orchestrationId) throw new Error(state.phase);
+      return { phase: state.phase, run: autoRunSummary(state.run) };
+    },
+    inspect: () => readCfg(),
+    close: () => { state.open = false; render(); return true; }
   });
   } catch (error) {
     host.style.cssText = 'position:fixed;right:0;top:50%;z-index:2147483646;max-width:300px;padding:12px;background:#fff0ee;color:#a32920;border:1px solid #f2b9b2;border-radius:10px 0 0 10px;font:12px/1.5 sans-serif;pointer-events:auto';

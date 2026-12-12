@@ -3,8 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.24';
-const androidVersion = '0.2.21';
+const windowsVersion = '0.2.25';
+const androidVersion = '0.2.22';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -25,7 +25,7 @@ const additionalAccounts = [
   },
 ];
 const scripts = [
-  ['speed', 'qianchuan-live-speed-windows', '1.3.2', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
+  ['speed', 'qianchuan-live-speed-windows', '1.3.3', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
   ['chase', 'qianchuan-chase-windows', '0.5.3', 'autoRunSummary', 'qc-chase-helper-root'],
 ];

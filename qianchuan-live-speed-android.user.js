@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Qianchuan Live Speed Scheduler (Android)
 // @namespace    local.qianchuan.live-speed-scheduler
-// @version      1.2.15
+// @version      1.2.16
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js
 // @description  Android edition based on Windows v1.2.3: scheduled live tasks, automatic verification and local takeover.
@@ -925,6 +925,45 @@
     await waitSubmittedModal(modal);
     await verifyPending();
   }
+  function speedPromotionPopup() {
+    const selector = 'dialog[open],[role="dialog"],[role="alertdialog"],.main-vmok-plugin-modal__wrap,' +
+      '.tools-vmok-plugin-modal__wrap,.overall-release-modal-v2-wrap,.overall-star-material-guide-modal-wrap,.star-aigc-montage-modal';
+    const words = el => (text(el) + ' ' + (el.getAttribute?.('alt') || '') + ' ' + Array.from(el.querySelectorAll('img[alt]')).map(img => img.getAttribute('alt') || '').join(' ')).replace(/\s+/g, '');
+    const known = el => /全店托管重磅升级|单号单账户升级多号多账户投放|立即开启全店托管/.test(words(el));
+    const roots = new Set(Array.from(document.querySelectorAll(selector)).filter(visible));
+    // 无语义角色的宣传浮层，仅从已识别标题向上寻找 fixed 容器；普通页面横幅不算弹窗。
+    for (const title of document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],img[alt]')) {
+      if (!visible(title) || !known(title) || text(title).length > 150) continue;
+      const dialog = title.closest(selector);
+      if (dialog && visible(dialog)) { roots.add(dialog); continue; }
+      for (let parent = title.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (getComputedStyle(parent).position === 'fixed' && visible(parent)) { roots.add(parent); break; }
+      }
+    }
+    const blocked = /验证码|滑块|安全验证|人机验证|扫码|登录失效|重新登录|会话过期|权限不足|访问受限|平台风控|新建调控任务|新建追投任务|编辑预算|确认删除|确认提交|确认支付|支付密码/;
+    if (Array.from(roots).some(el => blocked.test(words(el)))) return null;
+    return Array.from(roots).find(known) || null;
+  }
+  function refreshSpeedPromotion(run) {
+    if (state.reloading) return true;
+    if (!run || run.owner !== tabToken || run.status !== 'scheduled' || run.pending ||
+        state.stopRequested || run.day !== localDay() || Date.now() < run.nextAt) return false;
+    if (!speedPromotionPopup()) return false;
+    assertLease();
+    if (urlContext().accountId !== run.accountId) throw new Error('推广弹窗出现时账户已变化，未刷新或提交');
+    if (Date.now() - run.nextAt > LATE_MS) throw new Error('推广弹窗恢复已超过本轮5分钟窗口，未自动补投');
+    const previous = run.promotionRefresh?.nextAt === run.nextAt ? run.promotionRefresh.attempts : 0;
+    if (previous >= 2) throw new Error('本轮推广弹窗刷新两次后仍出现，请人工处理；尚未提交本轮');
+    run.promotionRefresh = { nextAt: run.nextAt, attempts: previous + 1, requestedAt: Date.now() };
+    run.refreshRequestedFor = run.nextAt;
+    run.refreshCompletedFor = 0;
+    phase('检测到全店托管推广弹窗，刷新网页后继续本轮调控');
+    log('保存原计划和轮次，因推广弹窗刷新第 ' + (previous + 1) + ' 次；不点击推广入口');
+    saveRun(); // 提交状态、原定时间、预算及已确认任务均保留，不创建新轮次。
+    state.reloading = true;
+    location.reload();
+    return true;
+  }
   async function refreshBeforeNextRound(run) {
     assertLease();
     assertIdentity();
@@ -945,7 +984,8 @@
   }
   async function resumeAfterRefresh(run) {
     phase('\u7F51\u9875\u5DF2\u5237\u65B0\uFF0C\u7B49\u5F85\u9501\u5B9A\u8BA1\u5212\u548C\u4E00\u952E\u8C03\u901F\u5165\u53E3\u91CD\u65B0\u52A0\u8F7D');
-    await wait(() => {
+    const ready = await wait(() => {
+      if (speedPromotionPopup()) return 'promotion';
       try {
         const row = assertIdentity().row;
         if (!row) return null;
@@ -955,12 +995,17 @@
           ?.querySelector('iconpark-icon[name="oc-icon-plus"]') : null;
       } catch (_) { return null; }
     }, '\u5237\u65B0\u540E\u9501\u5B9A\u8BA1\u5212\u548C\u4E00\u952E\u8C03\u901F\u201C+\u201D\u5165\u53E3', 30000);
+    if (ready === 'promotion' || speedPromotionPopup()) {
+      refreshSpeedPromotion(run);
+      return false;
+    }
     if (state.stopRequested) throw new Error('\u7528\u6237\u8BF7\u6C42\u505C\u6B62\uFF0C\u672A\u63D0\u4EA4\u4E0B\u4E00\u8F6E');
     if (Date.now() - run.nextAt > LATE_MS) throw new Error('\u5237\u65B0\u540E\u9519\u8FC7\u9884\u5B9A\u65F6\u95F4\u8D85\u8FC7 5 \u5206\u949F\uFF1B\u4E0D\u81EA\u52A8\u8865\u6295');
     assertLease();
     run.refreshCompletedFor = run.nextAt;
     saveRun();
     log('\u7F51\u9875\u5237\u65B0\u5B8C\u6210\uFF1B\u5DF2\u91CD\u65B0\u786E\u8BA4\u9501\u5B9A\u8BA1\u5212\u548C\u4E00\u952E\u8C03\u901F\u521B\u5EFA\u5165\u53E3');
+    return true;
   }
   async function cycle(first, directFirst = false) {
     if (state.busy) return;
@@ -974,13 +1019,15 @@
       if (!first && Date.now() - run.nextAt > LATE_MS) throw new Error('\u9519\u8FC7\u9884\u5B9A\u65F6\u95F4\u8D85\u8FC7 5 \u5206\u949F\uFF1B\u4E0D\u81EA\u52A8\u8865\u6295');
       if (!first && Date.now() < run.nextAt) return;
       if (!first) {
+        if (refreshSpeedPromotion(run)) return;
         if (run.refreshRequestedFor !== run.nextAt) {
           await refreshBeforeNextRound(run);
           return;
         }
-        if (run.refreshCompletedFor !== run.nextAt) await resumeAfterRefresh(run);
+        if (run.refreshCompletedFor !== run.nextAt && !await resumeAfterRefresh(run)) return;
       }
       if (state.stopRequested) throw new Error('\u7528\u6237\u8BF7\u6C42\u505C\u6B62\uFF0C\u672A\u63D0\u4EA4\u4E0B\u4E00\u8F6E');
+      if (!first && refreshSpeedPromotion(run)) return;
       await submitOnce(directFirst);
     } catch (error) {
       const message = error && error.message || String(error);
@@ -1454,7 +1501,7 @@ function createAndroidLauncherPosition(shadow, storageKey, slot) {
     const countdown = displayNext ? durationText(displayNext - Date.now()) : '\u2014';
     const remainingCents = run ? Math.max(0, run.capCents - (run.lastTodayCents || 0)) : null;
     shadow.innerHTML = css + `<button id="launch" class="launcher" title="\u70B9\u51FB\u5C55\u5F00\uFF0C\u62D6\u52A8\u8C03\u6574\u4F4D\u7F6E" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%">\u8C03\u901F\u52A9\u624B</button>
-      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>\u5343\u5DDD\u76F4\u64AD\u5B9A\u65F6\u8C03\u901F\u52A9\u624B</strong><small>v1.2.15 \u5B89\u5353\u7248 \u00B7 \u540E\u53F0\u5EF6\u8FDF\u81EA\u52A8\u6838\u5BF9 \u00B7 \u652F\u6301\u672C\u673A\u63A5\u7BA1 \u00B7 \u5F53\u524D\u76F4\u64AD\u8BA1\u5212 \u00B7 \u9ED8\u8BA4\u9759\u9ED8\u6700\u5C0F\u5316</small></div><button id="minimize" title="\u6700\u5C0F\u5316">\u2212</button></div><div class="body">
+      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>\u5343\u5DDD\u76F4\u64AD\u5B9A\u65F6\u8C03\u901F\u52A9\u624B</strong><small>v1.2.16 \u5B89\u5353\u7248 \u00B7 \u540E\u53F0\u5EF6\u8FDF\u81EA\u52A8\u6838\u5BF9 \u00B7 \u652F\u6301\u672C\u673A\u63A5\u7BA1 \u00B7 \u5F53\u524D\u76F4\u64AD\u8BA1\u5212 \u00B7 \u9ED8\u8BA4\u9759\u9ED8\u6700\u5C0F\u5316</small></div><button id="minimize" title="\u6700\u5C0F\u5316">\u2212</button></div><div class="body">
       <div class="card"><div class="eyebrow">\u9501\u5B9A\u5F53\u524D\u76F4\u64AD\u8BA1\u5212</div><div class="title">${esc(lock?.planName || '\u5C1A\u672A\u9501\u5B9A')}</div><div class="muted">\u8D26\u6237 ${esc(lock?.accountId || '\u2014')} \u00B7 \u8BA1\u5212 ${esc(lock?.planId || '\u2014')}</div>${!urlContextSafeDetail() ? `<label class="field">\u5F53\u524D\u9875\u5728\u6295\u8BA1\u5212<select id="plan-choice" ${state.busy || active ? 'disabled' : ''}><option value="">\u8BF7\u9009\u62E9\u8BA1\u5212</option>${lockedOptions}</select></label>` : '<div class="hint">\u5F53\u524D\u4F4D\u4E8E\u76F4\u64AD\u8BA1\u5212\u8BE6\u60C5\u9875\uFF0C\u53EF\u76F4\u63A5\u9501\u5B9A\u8BE5\u8BA1\u5212\u3002</div>'}<div class="row"><button class="btn" id="lock" ${state.busy || active ? 'disabled' : ''}>\u9501\u5B9A\u5F53\u524D\u8BA1\u5212</button></div></div>
       <div class="card"><div class="eyebrow">\u4E00\u952E\u8C03\u901F\u53C2\u6570</div><div class="hint">\u8C03\u63A7\u5DE5\u5177\uFF1A\u4E00\u952E\u8C03\u901F \u00B7 \u8C03\u63A7\u65B9\u5F0F\uFF1A\u4E00\u952E\u8D77\u91CF \u00B7 \u8D77\u91CF\u63A2\u7D22\u76EE\u6807\uFF1A\u76F4\u64AD\u95F4\u8D2D\u4E70</div><div class="grid"><label class="field">\u5355\u6B21\u8C03\u63A7\u603B\u9884\u7B97\uFF08\u5143\uFF09<input id="budget" type="number" min="0.01" step="0.01" value="${esc(cfg.budget)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">\u8C03\u63A7\u65F6\u957F\uFF08\u5C0F\u65F6\uFF09<input id="hours" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.hours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">\u7EED\u6295\u95F4\u9694\uFF08\u5C0F\u65F6\uFF09<input id="interval" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.intervalHours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">\u8BE5\u8BA1\u5212\u5F53\u65E5\u4E0A\u9650\uFF08\u5143\uFF09<input id="cap" type="number" min="0.01" step="0.01" value="${esc(cfg.dailyCap)}" ${state.busy || active ? 'disabled' : ''}></label></div><div class="hint">\u4E0A\u9650\u8BA1\u5165\u5F53\u524D\u8BA1\u5212\u4ECA\u5929\u8C03\u63A7\u5217\u8868\u4E2D\u7684\u5168\u90E8\u4E00\u952E\u8C03\u901F\u4EFB\u52A1\uFF0C\u5305\u62EC\u4EBA\u5DE5\u521B\u5EFA\u7684\u4EFB\u52A1\u3002\u4E0B\u4E00\u6B21\u63D0\u4EA4\u4F1A\u8D85\u51FA\u4E0A\u9650\u65F6\u7ED3\u675F\u672C\u8F6E\u3002</div></div>
       <div class="card"><div class="eyebrow">\u6267\u884C</div><div class="hint warn">\u6BCF\u5929\u9996\u6B21\u542F\u52A8\u76F4\u63A5\u6309\u8BBE\u5B9A\u9884\u7B97\u548C\u65F6\u957F\u521B\u5EFA\uFF0C\u9996\u8F6E\u8BA1\u5165\u5F53\u65E5\u4E0A\u9650\u3002\u63D0\u4EA4\u540E\u6838\u5BF9\u65B0\u4EFB\u52A1\u548C\u4ECA\u65E5\u9884\u7B97\uFF0C\u518D\u6309\u8BBE\u5B9A\u95F4\u9694\u7EED\u6295\u3002\u5F53\u5929\u518D\u6B21\u542F\u52A8\u65F6\u5148\u6838\u5BF9\u4EFB\u52A1\u3002</div><div class="row"><button class="btn primary" id="start" ${state.busy || active ? 'disabled' : ''}>\u542F\u52A8\u5B9A\u65F6\u8C03\u901F</button><button class="btn stop" id="stop" ${run && (['scheduled', 'submitting'].includes(run.status) || (state.busy && run.takeoverCheckPending)) ? '' : 'disabled'}>\u505C\u6B62</button></div><div class="row"><button class="btn" id="takeover" ${state.busy || state.reloading || !state.lock ? 'disabled' : ''}>\u672C\u673A\u63A5\u7BA1\u5E76\u6838\u5BF9\u4ECA\u65E5\u4EFB\u52A1</button></div><div class="hint">\u6309\u5343\u5DDD\u4ECA\u65E5\u6700\u65B0\u7684\u4E00\u952E\u8D77\u91CF\u4EFB\u52A1\u6062\u590D\u5012\u8BA1\u65F6\u3002\u63A5\u7BA1\u672C\u6D4F\u89C8\u5668\u4E2D\u540C\u4E00\u8BA1\u5212\u7684\u5B9A\u65F6\uFF0C\u5176\u4ED6\u7535\u8111\u7684\u811A\u672C\u72EC\u7ACB\u8FD0\u884C\u3002</div>${run && run.status === 'needs_review' && !run.takeoverCheckPending ? '<div class="row"><button class="btn" id="reconcile">\u6838\u5BF9\u5DF2\u63D0\u4EA4\u4EFB\u52A1\u5E76\u6062\u590D\u5B9A\u65F6\uFF08\u4E0D\u91CD\u63D0\uFF09</button></div>' : ''}</div>

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.28
+// @version      0.2.29
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.28';
+  const VERSION = '0.2.29';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -1807,6 +1807,10 @@
         const words = el => [text(el), el.getAttribute('alt'), ...Array.from(el.querySelectorAll('img[alt]'), img => img.getAttribute('alt'))].filter(Boolean).join(' ');
         const known = label => /全店托管重磅升级|单号单账户升级多号多账户投放|立即开启全店托管|^低效计划清理通知|千川体验小调研|星选素材已支持|开启联盟合作达人自动投/.test(label.replace(/\s+/g, ''));
         const roots = new Set(Array.from(document.querySelectorAll(selector)).filter(visible));
+        const createForms = Array.from(roots).filter(el => {
+          const label = words(el);
+          return label.includes('新建调控任务') && label.includes('调控总预算') && label.includes('调控时长');
+        });
         // 无语义角色的宣传浮层，仅从已识别标题向上寻找 fixed 容器；普通页面横幅不算弹窗。
         for (const title of document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],img[alt]')) {
           if (!visible(title) || !known(words(title)) || text(title).length > 150) continue;
@@ -1819,6 +1823,7 @@
         const protectedText = /验证码|滑块|安全验证|人机验证|扫码|登录失效|重新登录|请先登录|会话过期|权限不足|访问受限|平台风控|新建追投任务|编辑预算|确认删除|确定删除|确认提交|确认支付|支付密码/;
         let unrelated = null;
         for (const el of roots) {
+          if (createForms.some(form => el === form || el.contains?.(form))) continue;
           const label = words(el);
           if (protectedText.test(label)) return { protected: true, label: label.slice(0, 100) };
           if (label.includes('新建调控任务') && label.includes('调控总预算') && label.includes('调控时长')) continue;

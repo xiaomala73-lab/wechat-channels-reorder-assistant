@@ -156,6 +156,12 @@ for(const file of sources){
   const e=env(source);e.popup('',{querySelectorAll:()=>[{getAttribute:()=> '单号单账户升级多号多账户投放'}]});
   assert.ok(e.api.speedPromotionPopup());e.roots[0].shown=false;assert.equal(e.api.speedPromotionPopup(),null);
  });
+ if(source.includes('const createForms =')) test(label+'：新建调控表单外层容器不作为人工处理弹窗',()=>{
+  const e=env(source);
+  const form=e.popup('新建调控任务 调控总预算 调控时长');
+  e.popup('新建调控任务',{contains:child=>child===form});
+  assert.equal(e.api.speedPromotionPopup(),null);
+ });
  test(label+'：账户变化、租约被接管、超时窗口都不能自动续投',()=>{
   for(const kind of ['account','lease','late']){
    const e=env(source);e.popup('全店托管重磅升级');

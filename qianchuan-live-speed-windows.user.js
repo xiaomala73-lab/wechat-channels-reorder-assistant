@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川直播定时一键调速助手
 // @namespace    local.qianchuan.live-speed-scheduler
-// @version      1.3.4
+// @version      1.3.5
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
 // @description  当前直播计划定时调速；提交后容忍后台页面延迟，自动多次核对已建任务，禁止重复提交
@@ -903,6 +903,10 @@
     const words = el => [text(el), el.getAttribute('alt'), ...Array.from(el.querySelectorAll('img[alt]'), img => img.getAttribute('alt'))].filter(Boolean).join(' ');
     const known = label => /全店托管重磅升级|单号单账户升级多号多账户投放|立即开启全店托管|^低效计划清理通知|千川体验小调研|星选素材已支持|开启联盟合作达人自动投/.test(label.replace(/\s+/g, ''));
     const roots = new Set(Array.from(document.querySelectorAll(selector)).filter(visible));
+    const createForms = Array.from(roots).filter(el => {
+      const label = words(el);
+      return label.includes('新建调控任务') && label.includes('调控总预算') && label.includes('调控时长');
+    });
     // 无语义角色的宣传浮层，仅从已识别标题向上寻找 fixed 容器；普通页面横幅不算弹窗。
     for (const title of document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],img[alt]')) {
       if (!visible(title) || !known(words(title)) || text(title).length > 150) continue;
@@ -915,6 +919,7 @@
     const protectedText = /验证码|滑块|安全验证|人机验证|扫码|登录失效|重新登录|请先登录|会话过期|权限不足|访问受限|平台风控|新建追投任务|编辑预算|确认删除|确定删除|确认提交|确认支付|支付密码/;
     let unrelated = null;
     for (const el of roots) {
+      if (createForms.some(form => el === form || el.contains?.(form))) continue;
       const label = words(el);
       if (protectedText.test(label)) return { protected: true, label: label.slice(0, 100) };
       if (label.includes('新建调控任务') && label.includes('调控总预算') && label.includes('调控时长')) continue;

@@ -16,7 +16,7 @@ const withFixture = source => source.replace(/\}\)\(\);\s*$/,
 
 function runPage(url, existing = [], options = {}) {
   const { deferClose = false, values, sessionValues, pageText = '', android = false,
-    hidden = false, locks = true, view = null } = options;
+    hidden = false, locks = true, view = null, confirm = () => false } = options;
   const nodes = new Map(existing.map(({ id, busy = false }) => [id, {
     id,
     shadowRoot: { getElementById: key => key === 'stop' ? { disabled: !busy } : null },
@@ -84,7 +84,7 @@ function runPage(url, existing = [], options = {}) {
     setTimeout: (_fn, ms) => scheduled.push(ms),
     crypto: { randomUUID },
     console: { error: (...args) => errors.push(args.map(String).join(' ')) },
-    alert: message => alerts.push(message),
+    alert: message => alerts.push(message), confirm,
     GM_getValue: (key, fallback) => db.has(key) ? structuredClone(db.get(key)) : fallback,
     GM_setValue(key, value) {
       const previous = db.get(key);
@@ -125,7 +125,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.25$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.26$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -134,7 +134,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.22$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.23$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -147,10 +147,10 @@ function popupFixture(bundle) {
   const run = { id: 'run', idx: 1, steps: [{ status: 'done' }, { kind: 'enter', status: 'running', sub: '' }] };
   const createPopup = (words, controls = []) => {
     const popup = {
-      words, controls: controls.map(([label, attributes]) => {
-        const el = { words: label, getAttribute: name => attributes?.[name] ?? null, contains: () => false,
+      words, controls: controls.map(([label, attributes, onClick]) => {
+        const el = { words: label, getAttribute: name => attributes?.[name] ?? null, contains: () => false, matches: () => false,
           closest: selector => selector.includes('submit') && attributes?.type === 'submit' ? el : null,
-          click: () => calls.push(label || attributes?.class) };
+          click: () => { calls.push(label || attributes?.class); onClick?.(); } };
         return el;
       }),
       querySelectorAll: () => popup.controls,
@@ -159,7 +159,7 @@ function popupFixture(bundle) {
     popups.push(popup);
     return popup;
   };
-  const api = vm.runInNewContext(bundle.slice(start, end) + '\n({ clearPopups });', {
+  const api = vm.runInNewContext(bundle.slice(start, end) + '\n({ clearPopups, checkNavigationPopups });', {
     document: {
       querySelector: () => null,
       querySelectorAll: selector => selector.startsWith('h1,') ? [] : popups,
@@ -179,7 +179,7 @@ for (const [platform, bundle] of [['Windows', script], ['Android', androidScript
   test(platform + ' saves the current step and refreshes once without clicking popup controls', async () => {
     const page = popupFixture(bundle);
     page.createPopup('全店托管重磅升级', [['立即开启全店托管'], ['关闭']]);
-    page.createPopup('千川体验小调研 提交', [['提交', { type: 'submit' }], ['×']]);
+    page.createPopup('千川体验小调研 提交', [['提交', { type: 'submit' }]]);
     await assert.rejects(page.clearPopups(), /页面刷新未完成/);
     assert.equal(page.calls.length, 2);
     const [save, reload] = page.calls;
@@ -194,6 +194,24 @@ for (const [platform, bundle] of [['Windows', script], ['Android', androidScript
     page.popups.length = 0;
     await page.clearPopups();
     assert.equal(page.run.idx, 1);
+  });
+
+  test(platform + ' refreshes the cleanup announcement without clicking its deletion button', async () => {
+    const page = popupFixture(bundle);
+    const step = page.run.steps[1];
+    step.kind = 'chase';
+    step.sub = 'started';
+    const notice = '低效计划清理通知 平台将分批清理删除低效计划。可点击「去删除」';
+    page.createPopup(notice, [['去删除'], ['×', {}, () => { page.popups.length = 0; }]]);
+    await assert.rejects(page.checkNavigationPopups(true), /页面刷新未完成/);
+    assert.equal(page.calls[0][1].steps[1].sub, 'started');
+    assert.equal(page.calls[0][1].steps[1].reopenChaseAfterPopup, true);
+    assert.equal(page.calls[1], 'reload');
+    await page.checkNavigationPopups(true);
+    assert.deepEqual(page.calls.slice(1), ['reload', '×']);
+    page.createPopup('平台更新通知', [['了解更多']]);
+    await assert.rejects(page.checkNavigationPopups(true), /页面刷新未完成/);
+    assert.equal(step.popupRefreshCount, 2);
   });
 
   test(platform + ' preserves verification and in-progress submissions without refreshing or clicking', async () => {
@@ -516,7 +534,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.22/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.23/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -1141,7 +1159,67 @@ for (const [platform, android, prefix] of [['Windows', false, 'qc-stable-helper:
     assert.match(html, /id="chase-confirm"/);
     assert.match(html, /id="chase-retry"/);
   });
+
+  test(platform + ' lists the blocked product group and queues only the trusted manual confirmation', () => {
+    const account = '1839689997046217', plan = '1840851764337800';
+    const page = runPage('https://qianchuan.jinritemai.com/overall-prom?aavid=' + account, [], { android, confirm: () => true });
+    const run = page.newRun(0, page.TAB, false);
+    run.idx = run.steps.findIndex(step => step.planId === plan && step.kind === 'chase');
+    const step = run.steps[run.idx];
+    step.sub = 'started';
+    run.status = 'error';
+    page.session.set(prefix + 'qc-chase-continue-v1-' + account + ':' + plan, JSON.stringify({ runId: 'round', page: 2 }));
+    page.db.set(prefix + 'qc-chase-helper-journal-v1', { runs: [{
+      id: 'round', accountId: account, planId: plan, orchestrationId: run.id + ':' + step.code,
+      planKind: 'product', status: 'needs_review', groups: [], executionError: true,
+      productAttempt: { groupNo: 1, page: 2, ids: ['8791234567891234567', '8791234567891234568'],
+        materials: [{ id: '8791234567891234567', name: '商品素材' }] },
+    }] });
+    page.saveRun(run);
+    const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
+    assert.match(shadow.innerHTML, /原素材第 2 页/);
+    assert.match(shadow.innerHTML, /8791234567891234567 · 商品素材/);
+    assert.match(shadow.innerHTML, /<li>8791234567891234568<\/li>/);
+    assert.doesNotMatch(shadow.innerHTML, /id="chase-retry"/);
+    const button = shadow.getElementById('chase-confirm');
+    button.onclick({ isTrusted: false });
+    assert.equal(page.loadRun().status, 'error');
+    button.onclick({ isTrusted: true });
+    const saved = page.loadRun();
+    assert.equal(saved.status, 'running');
+    assert.equal(saved.idx, run.idx);
+    assert.equal(saved.steps[saved.idx].chaseDecision.action, 'submitted');
+    assert.deepEqual(saved.steps[saved.idx].chaseDecision.ids, ['8791234567891234567', '8791234567891234568']);
+  });
 }
+
+test('product verification lists only unverified groups and records confirmation without a remaining checkpoint', () => {
+  const from = script.indexOf('function productChaseReview(');
+  const to = script.indexOf('async function retryOriginalChaseMaterials(', from);
+  const target = { accountId: 'a', planId: 'p', orchestrationId: 'flow:5', runId: 'round' };
+  const groups = [
+    { name: 'completed', page: 1, status: 'verified', uiSuccess: true, ids: ['1'] },
+    { name: 'zero-videos', page: 2, status: 'mismatch', uiSuccess: true, ids: ['2', '3'] },
+    { name: 'missing-task', page: 3, status: 'not_found', uiSuccess: true, ids: ['4'] },
+  ];
+  const run = { ...target, id: 'round', planKind: 'product', status: 'needs_review', groups };
+  let decision, saves = 0, checkpoint = null;
+  const reviewApi = vm.runInNewContext(script.slice(from, to) + '({pendingChaseReview, resolveChaseReview});', {
+    state: {}, journal: { runs: [run] }, loadRun: () => ({ status: 'running', idx: 0, steps: [{ chaseDecision: decision }] }),
+    chaseReviewTarget: () => target, matchingTarget: record => record?.orchestrationId === target.orchestrationId,
+    chaseCheckpoint: () => checkpoint, setChaseCheckpoint: () => { checkpoint = null; },
+    sameIds: (a, b) => JSON.stringify(a) === JSON.stringify(b), saveJournal: () => { saves++; },
+  });
+  const review = reviewApi.pendingChaseReview(target);
+  assert.deepEqual(Array.from(review.ids), ['2', '3', '4']);
+  assert.deepEqual(Array.from(review.entries, group => group.name), ['zero-videos', 'missing-task']);
+  decision = { ...target, ...review, id: 'operator-decision', action: 'submitted' };
+  assert.throws(() => reviewApi.resolveChaseReview({ ...decision, ids: ['1'] }), /素材已变化/);
+  assert.equal(reviewApi.resolveChaseReview(decision).action, 'submitted');
+  assert.equal(reviewApi.resolveChaseReview(decision).action, 'submitted');
+  assert.equal(saves, 1);
+  assert.deepEqual(groups.map(group => group.status), ['verified', 'manual_confirmed', 'manual_confirmed']);
+});
 
 test('the trusted chase decision is bound to the original run and survives redispatch without resubmitting', () => {
   const from = script.indexOf('function pendingChaseReview(');

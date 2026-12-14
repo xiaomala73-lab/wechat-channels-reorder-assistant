@@ -6,15 +6,15 @@
 
 直播定时调速 Windows v1.3.2 兼容千川计划 ID 的中文和英文冒号及空格变化，并继续完整核对计划 ID。该修复已同步至 Windows 总控 v0.2.22 和安卓总控 v0.2.19。
 
-**Windows 正式版安装入口** · [千川总控 v0.2.25（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**Windows 正式版安装入口** · [千川总控 v0.2.26（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**Android 安装入口** · [千川总控 v0.2.22（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+**Android 安装入口** · [千川总控 v0.2.23（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
 安卓 Firefox 安装 [Tampermonkey 扩展](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)，再打开安卓版安装地址。方舟和千川使用「桌面版网站」。登录后从方舟先跑演练，运行时保持浏览器前台并保留启动页。安卓 v0.2.14 每户完成后，由当前工作标签页经方舟直接进入下一户，原运行进度随之保留。方舟跳转失败或超时时，可回启动页点「继续打开账户」。 [Firefox 桌面版网站说明](https://support.mozilla.org/en-US/kb/how-do-i-change-desktop-view-firefox-android)
 
 安卓 v0.2.13 使用安卓素材表和分页识别。直播一键调速和素材追投提交后直接进入下一步。追投只跳过提交后的调控任务列表核查。已收到每组提交成功提示、仅卡在旧版核查的断点可直接继续。
 
-Windows v0.2.18 和安卓 v0.2.15 在导航阶段遇到千川普通弹窗时，保存当前步骤并直接刷新一次。刷新后弹窗仍存在、需要验证或确认、或者已有提交断点时，保留原进度。
+Windows v0.2.26 和安卓 v0.2.23 遇到「低效计划清理通知」等无关弹窗时，保存进度并刷新页面。公告再次出现时，尝试使用公告自身的关闭按钮。登录验证和业务确认仍由用户处理，已发出的提交沿用原记录核对。
 
 Windows v0.2.19 和安卓 v0.2.16 的商品低 ROI 删除使用本轮预览中的任务 ID 清单。指标变化后仍按原清单执行，原页找不到的任务记为跳过。
 
@@ -27,6 +27,8 @@ Windows v0.2.13 在直播追加预算时，如果编辑弹层超时且本轮没�
 Windows v0.2.23 和安卓 v0.2.20 追加直播追投预算前，先将原任务的预算单元格滚到可见范围，重新定位同一任务的编辑按钮后再打开编辑框。
 
 Windows v0.2.25 和安卓 v0.2.22 在追投提交结果不明确时，显示原任务名称、页码及素材 ID。人工确认已提交后进入下一步。人工确认未提交后，从原素材恢复本轮。
+
+推商品追投卡住且能定位到具体素材时，总控显示涉及的组别、原素材页和素材 ID。手动在千川完成或核实这些素材已追投后，点击「确认已追投，继续下一步」。
 
 Windows v0.2.14 在商品素材追投提交成功、任务列表暂显 0 条视频时，等待同步后刷新一次，按原任务 ID 核对。核查通过后自动继续，核查未通过时保留断点。
 

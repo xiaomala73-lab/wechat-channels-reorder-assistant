@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.22
+// @version      0.2.23
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.22';
+  const VERSION = '0.2.23';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -181,7 +181,7 @@
   // ----------------------------- 弹窗处理 -----------------------------
   function isKnownPromotion(el) {
     return el.matches('.star-aigc-montage-modal,.overall-star-material-guide-modal-wrap,.overall-release-modal-v2-wrap') ||
-      /全店托管重磅升级|单号单账户升级多号多账户投放|千川体验小调研|星选素材已支持\s*AIGC\s*混剪|投放千川星选素材\s*补充优质素材|开启联盟合作达人自动投/.test(text(el));
+      /全店托管重磅升级|单号单账户升级多号多账户投放|千川体验小调研|星选素材已支持\s*AIGC\s*混剪|投放千川星选素材\s*补充优质素材|开启联盟合作达人自动投|^低效计划清理通知/.test(text(el));
   }
 
   function floatingPromotions() {
@@ -203,7 +203,7 @@
     const drawer = document.querySelector('.ad-detail-wrapper');
     const dialogs = document.querySelectorAll(
       '.tools-vmok-plugin-modal__wrap,.main-vmok-plugin-modal__wrap,.shepherd-element,[role="alertdialog"],' +
-      '[role="dialog"][aria-modal="true"],dialog[open],.star-aigc-montage-modal,' +
+      '[role="dialog"],dialog[open],[aria-modal="true"],.star-aigc-montage-modal,' +
       '.overall-star-material-guide-modal-wrap,.overall-release-modal-v2-wrap'
     );
     const popups = [...new Set([...dialogs, ...floatingPromotions()])].filter(el =>
@@ -211,25 +211,50 @@
     return popups.filter(el => !popups.some(parent => parent !== el && parent.contains(el) && isKnownPromotion(parent)));
   }
 
-  function isProtectedPopup(el) {
-    return /验证码|滑块验证|安全验证|人机验证|扫码|登录失效|重新登录|请先?登录|会话过期|账号异常|权限不足|访问受限|平台风控|确认删除|确定删除|新建调控任务|新建追投任务|编辑预算|修改预算|确认提交|确认充值|确认支付|确认付款|支付密码/.test(text(el));
+  function isUnrelatedPopup(el) {
+    const words = text(el);
+    if (el.matches('.assist-task-modal') ||
+        /验证码|滑块验证|安全验证|人机验证|扫码|登录失效|重新登录|请先?登录|会话过期|账号异常|权限不足|访问受限|平台风控|确认删除|确定删除|新建调控任务|新建追投任务|编辑预算|修改预算|确认提交|确认充值|确认支付|确认付款|支付密码/.test(words)) return false;
+    if (isKnownPromotion(el)) return true;
+    return !Array.from(el.querySelectorAll('button,[role="button"],input[type="submit"]')).some(control =>
+      visible(control) && (control.getAttribute('type') === 'submit' ||
+        /^(确认|确定|提交|删除|充值|支付|付款|保存|去删除)/.test(text(control))));
   }
 
-  async function checkNavigationPopups() {
+  async function checkNavigationPopups(afterHelperStops = false) {
     const popups = popupCandidates();
     if (!popups.length) return;
     const run = checkStop();
     const step = run.steps[run.idx];
     const sameStep = currentExecution?.id === run.id && currentExecution.idx === run.idx;
-    const canRefresh = popups.every(el => !isProtectedPopup(el) &&
-      (isKnownPromotion(el) || !/确认|确定|提交|删除|充值|支付|付款/.test(text(el))));
-    if (!sameStep || !canRefresh || !step || step.sub || step.popupRefreshAt) {
-      const detail = text(popups[0]).slice(0, 160) || String(popups[0].className);
-      const prefix = step?.popupRefreshAt ? '刷新后仍有千川弹窗需要处理' : '千川弹窗需要处理';
-      throw new Error(prefix + '：「' + detail + '」');
+    const required = popups.find(el => !isUnrelatedPopup(el));
+    const describe = el => text(el).slice(0, 160) || String(el.className);
+    if (!sameStep || !step || required || (step.sub && !afterHelperStops)) {
+      throw new Error('千川弹窗需要处理：「' + describe(required || popups[0]) + '」');
     }
+    const labels = [...new Set(popups.map(describe))];
+    const refreshed = step.refreshedPopups || [];
+    if ((step.popupRefreshCount || 0) >= 3 || labels.every(label => refreshed.includes(label))) {
+      // 有些公告每次刷新都会再次展示，只能通过公告自己的关闭控件消除。
+      for (const popup of popups) {
+        const closeSelector = '[class*="modal__close" i],[class*="modal-close" i],iconpark-icon[name="oc-icon-close"]';
+        const controls = Array.from(popup.querySelectorAll('button,[role="button"],[aria-label],[title],' + closeSelector))
+          .filter(el => visible(el) && (/^[×✕✖]$/.test(text(el)) ||
+            /^(关闭|close)$/i.test(el.getAttribute('aria-label') || el.getAttribute('title') || '') ||
+            el.matches(closeSelector)));
+        const close = controls.find(el => controls.every(other => other === el || el.contains(other)));
+        if (close) close.click();
+      }
+      await sleep(300);
+      const remaining = popupCandidates()[0];
+      if (!remaining) return true;
+      throw new Error('刷新后仍有千川弹窗需要处理：「' + describe(remaining) + '」');
+    }
+    step.refreshedPopups = [...new Set([...refreshed, ...labels])];
+    step.popupRefreshCount = (step.popupRefreshCount || 0) + 1;
     step.popupRefreshAt = Date.now();
-    run.phase = '检测到千川弹窗，刷新一次并从当前步骤继续';
+    if (step.kind === 'chase' && step.sub === 'started') step.reopenChaseAfterPopup = true;
+    run.phase = '检测到千川弹窗，刷新页面并从当前步骤继续';
     runLog(run, run.phase);
     saveRun(run);
     location.reload();
@@ -3499,9 +3524,8 @@
       var CLICK_SETTLE_MS = 520;
 
       async function dismissKnownPromo() {
-        const promo = Array.from(document.querySelectorAll('.tools-vmok-plugin-modal__wrap')).find(el =>
-          visible(el) && exactText(el).includes('开启联盟合作达人自动投') && exactText(el).includes('新建自动投放计划'));
-        if (promo) await checkNavigationPopups();
+        const popup = popupCandidates().find(isUnrelatedPopup);
+        if (popup) throw new Error('遇到无关千川弹窗：' + text(popup).slice(0, 160));
       }
 
       async function safeClick(el, label, allowDuringStop, onBeforeClick) {
@@ -5220,6 +5244,10 @@
         await submitGroup(items);
         var group = state.currentRun.groups[state.currentRun.groups.length - 1];
         await clearSubmittedSelection(items, page, group.platformSkippedIds);
+        if (state.currentRun.productAttempt) {
+          delete state.currentRun.productAttempt;
+          saveJournal();
+        }
       }
 
       async function runRoiStrict() {
@@ -5248,6 +5276,7 @@
           }
           var chosen = eligible.slice(0, cfg.roiGroupSize - selected.length);
           if (chosen.length) {
+            rememberProductChaseAttempt(selected.concat(chosen), bundle.drawer);
             await selectRows(bundle, chosen, selected.length);
             chosen.forEach(function (item) { handled.add(item.id); selected.push(item); });
           }
@@ -5319,6 +5348,7 @@
             chosen.push(item);
           }
           if (chosen.length) {
+            rememberProductChaseAttempt(selected.concat(chosen), bundle.drawer);
             await selectRows(bundle, chosen, selected.length);
             chosen.forEach(function (item) { handled.add(item.id); selected.push(item); });
           }
@@ -5389,6 +5419,7 @@
           var room = cfg.dateGroupSize - selected.length;
           var chosen = eligible.slice(0, room);
           if (chosen.length) {
+            rememberProductChaseAttempt(selected.concat(chosen), bundle.drawer);
             await selectRows(bundle, chosen, selected.length);
             chosen.forEach(function (item) { handled.add(item.id); selected.push(item); });
           }
@@ -6415,6 +6446,7 @@
           await ensureSort(cfg.mode === 'roi' ? '综合营销ROI' : '创建时间');
           if (manualResume === true && point.page) await restoreChasePage(point.page);
           rowsNow();
+          delete run.productAttempt;
           setPhase('逐页追投');
           try {
             await retryOriginalChaseMaterials(run);
@@ -6723,18 +6755,39 @@
         }
       }
 
+      function productChaseReview(run, point) {
+        if (run.planKind !== 'product' || run.status !== 'needs_review') return null;
+        const groups = [];
+        if (point?.runId === run.id && run.productAttempt && run.productAttempt.page === point.page &&
+            run.groups.every(group => group.uiSuccess && !['possible_duplicate', 'mismatch'].includes(group.status))) {
+          const attempt = run.productAttempt;
+          const submitted = run.groups[attempt.groupNo - 1];
+          groups.push(submitted ? { ...submitted, groupNo: attempt.groupNo } : attempt);
+        } else if (!point && !run.executionError && !run.verifyDeferred) {
+          run.groups.forEach((group, index) => {
+            if (group.status !== 'verified') groups.push({ ...group, groupNo: index + 1 });
+          });
+        }
+        if (!groups.length || groups.some(group => !Number.isInteger(group.page) || !group.ids?.length ||
+            !group.ids.every(id => /^\d+$/.test(id)) || new Set(group.ids).size !== group.ids.length)) return null;
+        const entries = groups.map(({ groupNo, name = '', page, ids, materials = [] }) => ({ groupNo, name, page, ids, materials }));
+        return { runId: run.id, product: true, entries, ids: [...new Set(entries.flatMap(group => group.ids))] };
+      }
+
       function pendingChaseReview(target) {
         if (!target || state.busy || state.refreshing) return null;
         const point = chaseCheckpoint(target);
-        const run = point && journal.runs.find(r => r.id === point.runId && matchingTarget(r, target));
-        if (!run || run.manuallyClosed || run.manualRetry || !run.groups.length) return null;
+        const run = journal.runs.findLast(r => matchingTarget(r, target) && (!point || r.id === point.runId));
+        if (!run || run.manuallyClosed || run.manualRetry) return null;
         const group = run.groups[run.groups.length - 1];
-        if (group.uiSuccess || !(group.status === 'uncertain' || (group.status === 'submitting' && group.submitAttempts > 0)) ||
-            !group.name || !Number.isInteger(group.page) || group.page !== point.page ||
-            !group.ids?.length || !group.ids.every(id => /^\d+$/.test(id)) || new Set(group.ids).size !== group.ids.length ||
-            !run.groups.slice(0, -1).every(item => item.uiSuccess && !['possible_duplicate', 'mismatch'].includes(item.status))) return null;
-        return { runId: run.id, groupNo: run.groups.length, name: group.name, page: group.page,
-          ids: [...group.ids], materials: group.materials || [] };
+        if (point && group && !group.uiSuccess && (group.status === 'uncertain' || (group.status === 'submitting' && group.submitAttempts > 0)) &&
+            group.name && Number.isInteger(group.page) && group.page === point.page && group.ids?.length &&
+            group.ids.every(id => /^\d+$/.test(id)) && new Set(group.ids).size === group.ids.length &&
+            run.groups.slice(0, -1).every(item => item.uiSuccess && !['possible_duplicate', 'mismatch'].includes(item.status))) {
+          return { runId: run.id, groupNo: run.groups.length, name: group.name, page: group.page,
+            ids: [...group.ids], materials: group.materials || [] };
+        }
+        return productChaseReview(run, point);
       }
 
       function resolveChaseReview(target) {
@@ -6751,14 +6804,24 @@
         }
         const review = pendingChaseReview(target);
         if (!review || review.runId !== target.runId || review.name !== target.name ||
-            review.page !== target.page || !sameIds(review.ids, target.ids)) throw new Error('待核对素材已变化，请重新核对');
+            review.page !== target.page || !sameIds(review.ids, target.ids) ||
+            JSON.stringify(review.entries) !== JSON.stringify(target.entries) || (review.product && target.action !== 'submitted')) {
+          throw new Error('待核对素材已变化，请重新核对');
+        }
         const group = run.groups[run.groups.length - 1];
-        (run.manualReviews ||= []).push({ id: target.id, action: target.action, group: {...group}, at: new Date().toISOString() });
+        const audit = review.product ? { entries: review.entries } : { group: {...group} };
+        (run.manualReviews ||= []).push({ id: target.id, action: target.action, ...audit, at: new Date().toISOString() });
         if (target.action === 'submitted') {
-          group.uiSuccess = true;
-          group.status = 'manual_confirmed';
+          for (const entry of review.entries || [review]) {
+            const record = run.groups[entry.groupNo - 1];
+            if (record) {
+              record.uiSuccess = true;
+              record.status = 'manual_confirmed';
+            }
+          }
+          delete run.productAttempt;
           run.status = 'manual_completed';
-          run.stopReason = '人工确认第 ' + review.groupNo + ' 组已追投，继续下一步';
+          run.stopReason = '人工确认素材已追投，继续下一步，素材 ID：' + review.ids.join('、');
         } else {
           run.manualRetry = { name: group.name, page: group.page, ids: [...group.ids] };
           run.groups.pop();
@@ -6791,6 +6854,14 @@
         await selectRows(bundle, items, 0);
         await submitGroup(items, retry);
         await clearSubmittedSelection(items, retry.page, []);
+      }
+
+      function rememberProductChaseAttempt(items, drawer) {
+        const run = state.currentRun;
+        if (!run.orchestrationId) return;
+        run.productAttempt = { groupNo: run.groups.length + 1, page: pageNumber(drawer),
+          ids: items.map(item => item.id), materials: items.map(({ id, name }) => ({ id, name: name || '' })) };
+        saveJournal();
       }
 
       function productChaseZeroVideoTasks(run) {
@@ -7095,7 +7166,7 @@
           { sub: 'started' });
         if (result.action === 'submitted') {
           await closeHelper('chase');
-          return { note: '人工确认第 ' + decision.groupNo + ' 组已追投，继续下一步' };
+          return { note: '人工确认已追投，素材 ID：' + decision.ids.join('、') };
         }
         await openChasePage(step);
         await helperCall('chase', 'lock', target, 60000);
@@ -7105,6 +7176,12 @@
       if (step.sub === 'started') {
         let restored = await waitHelper('chase');
         if (!restored.busy && !restored.refreshing && !restored.refreshPending && !matchingTarget(restored.lastRun, target)) {
+          await openChasePage(step);
+          await helperCall('chase', 'lock', target, 60000);
+          restored = helperStatus('chase');
+        }
+        if (step.reopenChaseAfterPopup && !restored.busy && !restored.refreshing && !restored.refreshPending &&
+            matchingTarget(restored.lastRun, target) && restored.checkpoint?.runId === restored.lastRun.id && !restored.lastRun.pending) {
           await openChasePage(step);
           await helperCall('chase', 'lock', target, 60000);
           restored = helperStatus('chase');
@@ -7200,11 +7277,14 @@
         return { skipped: last.status === 'stopped_without_submit', note: last.status === 'verified' ? '已核查 ' + last.verified + '/' + last.groups + ' 组' :
           '本轮未提交' + (last.stopReason ? '（' + last.stopReason + '）' : '') };
       }
+      if (st.review?.product && !step.reopenChaseAfterPopup) {
+        throw new Error('推商品追投需要人工核对，素材 ID：' + st.review.ids.join('、'));
+      }
       if (last.status === 'needs_review' && st.checkpoint?.runId === last.id &&
           (step.resumes || 0) < CHASE_MAX_RESUMES) {
         const resumes = (step.resumes || 0) + 1;
         log('继续同一轮追投，第 ' + resumes + ' 次：' + (last.stopReason || st.phase));
-        sendCommand('chase', 'resume', { ...target, runId: last.id }, { resumes });
+        sendCommand('chase', 'resume', { ...target, runId: last.id }, { resumes, reopenChaseAfterPopup: false });
         await sleep(1000);
         continue;
       }
@@ -7290,6 +7370,21 @@
           if (error instanceof StopRequested || !run) break;
           if (run.status !== 'running' || run.tab !== TAB || run.id !== currentExecution.id ||
               run.idx !== currentExecution.idx) break;
+          if (popupCandidates().some(isUnrelatedPopup) && !Object.keys(HELPERS).some(name => {
+            const status = helperStatus(name);
+            return status?.busy || status?.reloading || status?.refreshing || status?.refreshPending ||
+              status?.lastCmd?.state === 'running' || standaloneBusy(name);
+          })) {
+            try {
+              if (await checkNavigationPopups(true)) continue;
+            } catch (popupError) {
+              if (popupError instanceof StopRequested) break;
+              error = popupError;
+            }
+            run = loadRun();
+            if (run?.status !== 'running' || run.tab !== TAB || run.id !== currentExecution.id ||
+                run.idx !== currentExecution.idx) break;
+          }
           const cur = run.steps[run.idx];
           cur.status = 'error';
           cur.note = error.message;
@@ -7347,9 +7442,10 @@
     const run = loadRun();
     const review = currentChaseReview(run);
     if (!review) return;
-    const description = '第 ' + review.groupNo + ' 组\n任务：' + review.name + '\n素材 ID：' + review.ids.join('、');
+    const description = (review.entries || [review]).map(group => '第 ' + group.groupNo + ' 组' +
+      (group.name ? '，任务 ' + group.name : '') + '\n素材 ID：' + group.ids.join('、')).join('\n\n');
     const message = action === 'submitted'
-      ? '确认这组素材已经在千川追投成功，并进入总控的下一步？'
+      ? '确认列出的素材已经在千川追投成功，并进入总控的下一步？'
       : '确认这组素材在千川没有成功提交，并从这组素材重新追投？';
     if (!confirm(message + '\n\n' + description)) return;
     const step = run.steps[run.idx];
@@ -7361,7 +7457,7 @@
     run.status = 'running';
     run.error = null;
     run.phase = action === 'submitted' ? '正在保存人工确认结果' : '正在恢复原素材追投';
-    runLog(run, '人工确认第 ' + review.groupNo + ' 组' + (action === 'submitted' ? '已追投' : '未追投') +
+    runLog(run, '人工确认列出的素材' + (action === 'submitted' ? '已追投' : '未追投') +
       '，素材 ID：' + review.ids.join('、'));
     saveRun(run);
     mainLoop();
@@ -7379,11 +7475,14 @@
       lines.push('时间：' + stamp(run.error.at), '页面：' + run.error.url);
     }
     const review = currentChaseReview(run);
-    if (review) lines.push('', '待人工核对第 ' + review.groupNo + ' 组，原素材第 ' + review.page + ' 页',
-      '任务名称：' + review.name, ...review.ids.map(id => {
-        const name = review.materials.find(item => item.id === id)?.name;
-        return id + (name ? '  ' + name : '');
-      }));
+    if (review) for (const group of review.entries || [review]) {
+      lines.push('', '待人工核对第 ' + group.groupNo + ' 组，原素材第 ' + group.page + ' 页');
+      if (group.name) lines.push('任务名称：' + group.name);
+      for (const id of group.ids) {
+        const name = group.materials.find(item => item.id === id)?.name;
+        lines.push(id + (name ? '  ' + name : ''));
+      }
+    }
     lines.push('', '步骤：');
     run.steps.forEach(s => lines.push(icon[s.status] + ' ' + s.code + ' ' + s.title + (s.note ? ' —— ' + s.note : '')));
     lines.push('', '日志（最近 80 条）：', ...run.logs.slice(-80));
@@ -7474,16 +7573,18 @@
       actions = `<div class="row"><button class="btn danger" id="stop">停止总控</button>${!mine && onQc && urlAccount() === (run.steps[run.idx]?.accountId || run.accountId) ? '<button class="btn" id="take">在本标签页继续</button>' : ''}</div>
         ${!mine ? `<div class="warn">${run.tab ? '流程由另一个千川标签页执行中。' : run.tabTransfer ? '等待关闭原工作页并切户。如页面停在这里，切回启动总控的标签页即可继续。' : '等待新打开的千川标签页接管…'}</div>` : ''}`;
     } else if (review) {
-      const materials = review.ids.map(id => {
-        const name = review.materials.find(item => item.id === id)?.name;
-        return `<li>${esc(id)}${name ? ' · ' + esc(name) : ''}</li>`;
+      const details = (review.entries || [review]).map(group => {
+        const materials = group.ids.map(id => {
+          const name = group.materials.find(item => item.id === id)?.name;
+          return `<li>${esc(id)}${name ? ' · ' + esc(name) : ''}</li>`;
+        }).join('');
+        return `<div class="muted">第 ${esc(group.groupNo)} 组 · 原素材第 ${esc(group.page)} 页${group.name ? ' · 任务 ' + esc(group.name) : ''}</div><ul>${materials}</ul>`;
       }).join('');
       actions = `<div class="card" style="margin-top:8px;overflow-wrap:anywhere">
-        <div class="eyebrow">第 ${esc(review.groupNo)} 组 · ${esc(review.ids.length)} 条待核对素材</div>
-        <div class="muted">原素材第 ${esc(review.page)} 页 · 任务 ${esc(review.name)}</div><ul>${materials}</ul>
-        <div class="muted">在千川调控列表按任务名核对，确认后选择下方操作。</div>
+        <div class="eyebrow">${esc(review.ids.length)} 条待核对素材</div>${details}
+        <div class="muted">${review.product ? '请在千川按素材 ID 核对，手动完成追投并确认成功后继续。' : '在千川调控列表按任务名核对，确认后选择下方操作。'}</div>
         <div class="row"><button class="btn primary" id="chase-confirm">确认已追投，继续下一步</button>
-        <button class="btn" id="chase-retry">确认未追投，从原素材继续</button></div>
+        ${review.product ? '' : '<button class="btn" id="chase-retry">确认未追投，从原素材继续</button>'}</div>
         <div class="row"><button class="btn danger" id="abandon">结束本次运行</button></div></div>`;
     } else if (status === 'error' && run.tabTransfer) {
       actions = `<div class="row">${!onQc || run.tabLauncher === TAB ? '<button class="btn primary" id="retry-transfer">继续打开账户</button>' : ''}<button class="btn danger" id="abandon">结束本次运行</button></div>`;

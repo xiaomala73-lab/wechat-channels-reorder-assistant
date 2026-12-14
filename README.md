@@ -1,8 +1,8 @@
 # 千川与视频号油猴脚本
 
-**千川总控 v0.2.26（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**千川总控 v0.2.27（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**千川总控 v0.2.23（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/main/qianchuan-orchestrator-stable-android.user.js)
+**千川总控 v0.2.24（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/main/qianchuan-orchestrator-stable-android.user.js)
 
 总控遇到「低效计划清理通知」等无关弹窗时保存进度并刷新。推商品追投卡住时，总控显示可定位的素材 ID。手动完成或核实后，点击「确认已追投，继续下一步」。
 
@@ -12,7 +12,7 @@
 
 | 千川助手 | Windows | 安卓 |
 | --- | --- | --- |
-| 直播定时调速 | [v1.3.3](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
+| 直播定时调速 | [v1.3.4](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.1.19](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
 | 素材追投 | [v0.5.3](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.47](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
@@ -178,4 +178,4 @@ node --test
 
 更新时保留脚本文件名、`@name`、`@namespace` 和更新网址，增加 `@version`。通过检查后将新版本提交到 `main`，并更新本页对应版本。
 
-调速倒计时到点后，若刷新页面出现“全店托管升级”推广弹窗，会先保存原计划、原定时间、预算及已确认任务，再刷新并自动继续同一轮。独立版和总控内置调速均支持；每轮最多额外刷新两次。已有提交待核对、跨日、账户变化、验证码或业务确认弹窗不触发此恢复流程，避免重复提交。
+Windows 调速 v1.3.4 和总控内置调速在首轮启动、定时续投及填写调控任务时识别千川公告和推广弹窗。遇到弹窗先保存原计划、预算和时长并刷新。刷新后再出现同一个或新的弹窗时会继续刷新，页面恢复后重新填写本轮调控任务。Windows 独立版遇到弹窗挡住已点击的提交时，刷新后按原任务名核对。登录、验证和业务确认仍需人工处理。

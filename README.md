@@ -1,8 +1,10 @@
 # 千川与视频号油猴脚本
 
-**千川总控 v0.2.25（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**千川总控 v0.2.26（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**千川总控 v0.2.22（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/main/qianchuan-orchestrator-stable-android.user.js)
+**千川总控 v0.2.23（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/main/qianchuan-orchestrator-stable-android.user.js)
+
+总控遇到「低效计划清理通知」等无关弹窗时保存进度并刷新。推商品追投卡住时，总控显示可定位的素材 ID。手动完成或核实后，点击「确认已追投，继续下一步」。
 
 所有脚本都在仓库根目录。用装有 Tampermonkey 的浏览器打开下方链接，即可安装对应版本。
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川调控助手
 // @namespace    local.qianchuan.task-governor
-// @version      0.2.3
+// @version      0.2.4
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js
 // @description  直播高ROI任务追加预算，支持因任务预算不足暂停的任务；低ROI删除；先检查本页再执行
@@ -725,25 +725,92 @@
       const confirm = one(Array.from(box.querySelectorAll('button')).filter(b => text(b) === '确定'), '预算确定按钮');
       return { input, box, cancel, confirm };
     }
+    function budgetAnchorInView(element) {
+      if (!visible(element)) return null;
+      const rect = element.getBoundingClientRect();
+      const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+      const viewport = window.visualViewport;
+      const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+      if (x < left || y < top || x >= left + (viewport?.width || window.innerWidth) ||
+          y >= top + (viewport?.height || window.innerHeight)) return null;
+      const clips = /^(?:auto|scroll|hidden|clip|overlay)$/;
+      for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(parent);
+        if (!clips.test(overflowX) && !clips.test(overflowY)) continue;
+        const bounds = parent.getBoundingClientRect();
+        if ((clips.test(overflowX) && (x < bounds.left || x >= bounds.right)) ||
+            (clips.test(overflowY) && (y < bounds.top || y >= bounds.bottom))) return null;
+      }
+      return { clientX: x, clientY: y };
+    }
+    function budgetCellForTask(p, old) {
+      const table = taskTable();
+      const fresh = rowsById(table).get(old.id);
+      if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) {
+        throw new Error('任务 ' + old.id + ' 已变化，未打开预算编辑框');
+      }
+      const cell = fresh.row.querySelectorAll(':scope > td')[table.column['调控预算(元)']];
+      if (!cell) throw new Error('未找到任务 ' + old.id + ' 的预算单元格');
+      return cell;
+    }
+    async function openBudgetEditor(p, old) {
+      const iconSelector = 'iconpark-icon[name="oc-icon-light-edit"]';
+      const scrollOptions = { behavior: 'instant', block: 'center', inline: 'center' };
+      let positioned = null, hovered = null;
+      phase('滚动定位任务 ' + old.id + ' 的预算');
+      let icon;
+      try {
+        icon = await wait(() => {
+          const cell = budgetCellForTask(p, old);
+          if (positioned !== cell) {
+            positioned = cell;
+            cell.scrollIntoView(scrollOptions);
+          }
+          const point = budgetAnchorInView(cell);
+          if (!point) return null;
+          if (hovered !== cell) {
+            hovered = cell;
+            const targets = [cell, cell.querySelector('.main-vmok-plugin-oc-promotion-data-card'),
+              cell.querySelector('.main-vmok-plugin-oc-promotion-data-group-title')].filter(Boolean);
+            for (const target of targets) {
+              target.dispatchEvent(new MouseEvent('mouseover', { ...point, bubbles: true }));
+              target.dispatchEvent(new MouseEvent('mouseenter', { ...point, bubbles: false }));
+              target.dispatchEvent(new MouseEvent('mousemove', { ...point, bubbles: true }));
+            }
+          }
+          const buttons = Array.from(cell.querySelectorAll(iconSelector)).filter(budgetAnchorInView);
+          if (buttons.length > 1) throw new Error('任务 ' + old.id + ' 的预算编辑按钮出现多个');
+          return buttons[0] || null;
+        }, '任务 ' + old.id + ' 的预算位置及编辑按钮', 8000);
+      } catch (error) {
+        if (/预算位置及编辑按钮等待超时/.test(error.message)) {
+          error.code = 'BUDGET_EDITOR_OPEN_TIMEOUT';
+          error.taskId = old.id;
+        }
+        throw error;
+      }
+      if (state.stop) throw new Error('用户已停止；未打开任务 ' + old.id + ' 的预算编辑框');
+      const cell = budgetCellForTask(p, old);
+      if (cell !== positioned || !cell.contains(icon) || !budgetAnchorInView(icon)) {
+        throw new Error('任务 ' + old.id + ' 的预算编辑按钮已变化，未打开编辑框');
+      }
+      icon.click();
+      try {
+        return await wait(() => { try { return budgetPopover(); } catch (_) { return null; } },
+          '任务 ' + old.id + ' 的预算编辑弹层', 8000);
+      } catch (error) {
+        if (/预算编辑弹层等待超时/.test(error.message)) {
+          error.code = 'BUDGET_EDITOR_OPEN_TIMEOUT';
+          error.taskId = old.id;
+        }
+        throw error;
+      }
+    }
     async function addBudget(p) {
       let count = 0;
       for (const old of p.targets) {
         if (state.stop) throw new Error('用户已停止；已完成 ' + count + ' 条');
-        const fresh = taskById(old.id);
-        if (!fresh || !sameValues(old, fresh) || !eligible(fresh, p.params)) throw new Error('任务 ' + old.id + ' 已变化；已完成 ' + count + ' 条');
-        const cell = fresh.row.querySelectorAll(':scope > td')[taskTable().column['调控预算(元)']];
-        const hoverTargets = [cell, cell.querySelector('.main-vmok-plugin-oc-promotion-data-card'),
-          cell.querySelector('.main-vmok-plugin-oc-promotion-data-group-title')].filter(Boolean);
-        for (const target of hoverTargets) {
-          target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-          target.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
-          target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-        }
-        const icon = await wait(() => cell.querySelector('iconpark-icon[name="oc-icon-light-edit"]'),
-          '预算编辑按钮；请将鼠标移到该任务的预算金额上后重试', 3000);
-        icon.click();
-        const pop = await wait(() => { try { return budgetPopover(); } catch (_) { return null; } },
-          '预算编辑弹层', 8000);
+        const pop = await openBudgetEditor(p, old);
         let submitted = false;
         try {
           const current = parseMoney(pop.input.value);
@@ -820,7 +887,7 @@
         state.lastExec = { ok: true, action, count: p.targets.length, ids: p.targets.map(x => x.id), at: Date.now() };
         return true;
       } catch (error) {
-        state.lastExec = { ok: false, action, message: error.message, at: Date.now() };
+        state.lastExec = { ok: false, action, message: error.message, code: error.code || '', taskId: error.taskId || '', at: Date.now() };
         state.preview = null;
         phase('已停止：' + error.message);
         report(error.message + '。若平台结果不明确，请人工核对任务 ID，勿直接重试。');
@@ -861,7 +928,7 @@
         const params = settings();
         state.hourlyBudget = { accountId: lock.accountId, planId: lock.planId,
           planName: lock.planName, detailUrl: location.href, params, enabledAt: Date.now(), nextAt: Date.now() + 3600000,
-          inFlight: false, stage: '', refreshAt: 0, zeroVideoRefreshFor: 0 };
+          inFlight: false, stage: '', refreshAt: 0, editorRetryCount: 0, zeroVideoRefreshFor: 0 };
         saveHourlyBudget();
         log('已开启每小时自动追加预算，首轮将在 1 小时后执行');
         render();
@@ -926,11 +993,17 @@
         if (state.hourlyBudget !== schedule) return;
         if (!succeeded) {
           const message = state.lastExec?.message || state.phase;
-          if (/预算编辑弹层等待超时/.test(message) &&
-              (!schedule.refreshAt || Date.now() - schedule.refreshAt > 10 * 60 * 1000)) {
+          const currentCheckpoint = checkpoint();
+          const safeToRetryBudgetEditor = state.lastExec?.code === 'BUDGET_EDITOR_OPEN_TIMEOUT' &&
+            currentCheckpoint && !currentCheckpoint.pending && currentCheckpoint.remaining.length > 0 &&
+            currentCheckpoint.preview?.params.action === 'live-budget';
+          if (safeToRetryBudgetEditor && (Number(schedule.editorRetryCount) || 0) < 1) {
             schedule.refreshAt = Date.now();
+            schedule.editorRetryCount = (Number(schedule.editorRetryCount) || 0) + 1;
+            schedule.stage = 'refreshing-budget-editor-for-resume';
             saveHourlyBudget();
-            phase('预算弹窗未正常打开，刷新页面后继续核对本轮进度');
+            log('任务 ' + (state.lastExec.taskId || '') + ' 的预算编辑弹层未打开；刷新后自动按“继续本轮”恢复，最多重试一次');
+            phase('预算编辑弹层未打开，刷新后自动继续本轮（第 1 次重试）');
             location.reload();
             return;
           }
@@ -940,6 +1013,7 @@
         schedule.inFlight = false;
         schedule.stage = '';
         schedule.refreshAt = 0;
+        schedule.editorRetryCount = 0;
         schedule.zeroVideoRefreshFor = 0;
         schedule.nextAt = Date.now() + 3600000;
         saveHourlyBudget();
@@ -1004,7 +1078,7 @@
           !(label === '调控综合营销ROI' && p.roiLabels.includes('调控1小时净成交综合营销ROI'))) : [];
       const previewItems = targets.slice(0, 100).map(x => `<div class="item"><b>${esc(x.name || x.id)}</b><span class="pill">ID ${esc(x.id)}</span>${isProductDelete(p.params.action) ? `${p.roiLabels.includes('调控1小时净成交综合营销ROI') ? `<span class="pill">调控1小时净成交综合营销ROI ${Number.isFinite(x.netMarketingRoi) ? esc(x.netMarketingRoi) : x.netMarketingRoiDash ? '—' : '不可用'}</span>` : ''}${p.roiLabels.includes('调控综合营销ROI') ? `<span class="pill">调控综合营销ROI ${Number.isFinite(x.marketingRoi) ? esc(x.marketingRoi) : x.marketingRoiDash ? '—' : '不可用'}</span>` : ''}${p.roiLabels.includes('调控支付ROI') ? `<span class="pill">调控支付ROI ${Number.isFinite(x.paymentRoi) ? esc(x.paymentRoi) : x.paymentRoiDash ? '—' : '不可用'}</span>` : ''}<span class="pill">综合成本 ${yuan(x.comprehensiveCost)} 元</span><span class="pill">调控消耗 ${yuan(x.spend)} 元</span>` : `<span class="pill">ROI ${esc(x.roi)}</span>`}${Number.isInteger(x.budget) ? `<span class="pill">预算 ${yuan(x.budget)}</span><span class="pill">消耗 ${yuan(x.spend)}</span>` : ''}${p.params.action === 'live-budget' ? `<span class="pill">拟改为 ${yuan(x.budget + p.params.add)}</span>` : ''}</div>`).join('');
       shadow.innerHTML = css + `<button id="launch" class="launcher" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%" title="点击展开，拖动调整位置">调控助手</button>
-        <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川调控助手</strong><small>v0.2.3 · 到点返回直播计划执行 · 按计划预填默认参数</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
+        <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川调控助手</strong><small>v0.2.4 · 自动定位预算行 · 刷新后续跑一次</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
         <div class="card"><div class="eyebrow">锁定当前计划</div><div class="title">${esc(lock?.planName || '尚未锁定')}</div><div class="muted">账户 ${esc(lock?.accountId || '—')} · 计划 ${esc(lock?.planId || '—')} · ${lock?.kind === 'live' ? '推直播' : lock?.kind === 'product' ? '推商品' : '未识别'}</div>${needsRelock ? '<div class="hint warn">当前页面与已锁定计划不同，请重新锁定当前计划。</div>' : ''}<div class="row"><button id="lock" class="btn" ${state.busy || state.hourlyBudget ? 'disabled' : ''}>锁定当前计划</button></div></div>
         <div class="card"><div class="eyebrow">筛选条件</div><label class="field">本次操作<select id="action" ${fieldDisabled}><option value="">请选择</option>${choices}${protectedMode ? '<option value="' + protectedAction + '" hidden>低 ROI 删除（保留 0 消耗）</option>' : ''}</select></label>${keepZeroButton}${conditionFields}
         ${protectedMode ? '<div class="hint">只筛选调控消耗已确认大于 0 且符合低 ROI 删除条件的任务。</div>' : ''}<div class="hint">锁定商品计划时自动选择低 ROI 删除；名单内预填 ROI，名单外留空。可手动修改；重新锁定或重新选择直播低 ROI 删除会恢复默认值。</div>${conditionHint ? `<div class="hint">${conditionHint}</div>` : ''}</div>

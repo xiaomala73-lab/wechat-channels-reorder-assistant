@@ -29,7 +29,7 @@ function load(platform,saved={},lock=null,renderPanel=false){
  GM_setValue:(k,v)=>store.set(k,structuredClone(v)),source};
  vm.createContext(context);
  const renderStart = source.indexOf('    function render()');
- const renderEnd = source.indexOf('\n    render();\n    window.addEventListener',renderStart);
+ const renderEnd = source.indexOf(platform==='windows'?'\n    render();\n    window.setInterval':'\n    render();\n    window.addEventListener',renderStart);
  const panelCode = renderPanel ? source.slice(renderStart,renderEnd) : 'function render(){}';
  vm.runInContext(source.slice(source.indexOf('    const CFG_KEY'),source.indexOf("    host.style.cssText = 'position:fixed;z-index"))+panelCode+`
  const shadow=${renderPanel ? 'panel' : '{getElementById:()=>null}'};
@@ -47,11 +47,12 @@ for(const platform of ['windows','android']){
    assert.deepEqual(JSON.parse(JSON.stringify(api.PLAN_ROI_DEFAULTS)),{product:products,live:lives});
    assert.deepEqual(JSON.parse(JSON.stringify(api.PLAN_LIVE_BUDGET_DEFAULTS)),liveBudget);
   for(const id of [...Object.keys(products),...Object.keys(lives)])assert.match(id,/^\d{16}$/);
-  const version=platform==='windows'?'0.1.17':'0.1.22';
+  const version=platform==='windows'?'0.2.3':'0.1.24';
   assert.match(source,new RegExp('@version\\s+'+version.replaceAll('.','\\.')));
   for(const key of ['updateURL','downloadURL']) {
    const line=source.split('\n').find(line=>line.startsWith('// @'+key+' '));
-   assert.equal(line.trim().split(/\s+/).at(-1),`https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-${platform}.user.js`);
+   const branch=platform==='windows'?'refs/heads/codex/qianchuan-orchestrator-v0.2.0':'main';
+   assert.equal(line.trim().split(/\s+/).at(-1),`https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/${branch}/qianchuan-task-governor-${platform}.user.js`);
   }
  });
  test(`${platform}: busy operations cannot change plan or defaults`,()=>{

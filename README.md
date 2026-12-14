@@ -1,6 +1,6 @@
 # 千川与视频号油猴脚本
 
-**千川总控 v0.2.31（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**千川总控 v0.2.32（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
 **千川总控 v0.2.26（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
@@ -12,7 +12,7 @@
 
 | 千川助手 | Windows | 安卓 |
 | --- | --- | --- |
-| 直播定时调速 | [v1.3.7](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
+| 直播定时调速 | [v1.3.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.2.4](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
 | 素材追投 | [v0.5.3](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.47](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
@@ -180,4 +180,4 @@ node --test
 
 调控 Windows v0.2.4 在定时追加预算时会先把目标预算行滚入视口，再定位编辑入口。若定位或打开预算弹层超时，且断点确认任务尚未提交，会刷新并按“继续本轮”的续跑逻辑重试一次；本轮成功后重新开始一小时倒计时。
 
-Windows 独立调速 v1.3.7 在首轮启动、定时续投及填写调控任务时识别千川公告和推广弹窗。遇到弹窗先保存原计划、预算和时长并刷新。刷新后再出现同一个或新的弹窗时会继续刷新，页面恢复后重新填写本轮调控任务。新建调控任务表单及其嵌套弹窗会从通用弹窗拦截中排除，继续自动填写预算与时长并执行提交前核验。独立版遇到弹窗挡住已点击的提交时，刷新后按原任务名核对。登录、验证和业务确认仍需人工处理。
+Windows 独立调速 v1.3.8 按千川对话框标记识别新建调控任务表单，弹窗刚打开或重绘、字段尚未全部出现时也会继续填写。遇到千川推广弹窗时保存原计划、预算和时长并刷新，刷新后重新填写本轮任务。验证码、登录验证和业务确认仍会停止并提示人工处理；独立版遇到弹窗挡住已点击的提交时，刷新后按原任务名核对。

@@ -170,6 +170,20 @@ for(const file of sources){
   e.popup('新建调控任务',{contains:child=>child===form});
   assert.equal(e.api.speedPromotionPopup(),null);
  });
+ if(source.includes('const createForms =')) test(label+'：千川创建表单刚打开时字段未渲染完整也不会误拦截',()=>{
+  const e=env(source);
+  const form=e.popup('新建调控任务',{
+   className:'aurora-qc-modal css-test',
+   getAttribute:name=>name==='role'?'dialog':null,
+  });
+  assert.equal(e.api.speedPromotionPopup(),null);
+  const verification=e.popup('验证码',{
+   getAttribute:name=>name==='role'?'dialog':null,
+  });
+  form.contains=child=>child===verification;
+  verification.contains=()=>false;
+  assert.equal(e.api.speedPromotionPopup()?.protected,true);
+ });
  test(label+'：账户变化、租约被接管、超时窗口都不能自动续投',()=>{
   for(const kind of ['account','lease','late']){
    const e=env(source);e.popup('全店托管重磅升级');

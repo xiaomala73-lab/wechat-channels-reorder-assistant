@@ -12,7 +12,7 @@
 
 | 千川助手 | Windows | 安卓 |
 | --- | --- | --- |
-| 直播定时调速 | [v1.3.4](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
+| 直播定时调速 | [v1.3.6](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.2.4](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
 | 素材追投 | [v0.5.3](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.47](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
@@ -178,4 +178,6 @@ node --test
 
 更新时保留脚本文件名、`@name`、`@namespace` 和更新网址，增加 `@version`。通过检查后将新版本提交到 `main`，并更新本页对应版本。
 
-Windows 调速 v1.3.4 和总控内置调速在首轮启动、定时续投及填写调控任务时识别千川公告和推广弹窗。遇到弹窗先保存原计划、预算和时长并刷新。刷新后再出现同一个或新的弹窗时会继续刷新，页面恢复后重新填写本轮调控任务。Windows 独立版遇到弹窗挡住已点击的提交时，刷新后按原任务名核对。登录、验证和业务确认仍需人工处理。
+调控 Windows v0.2.4 在定时追加预算时会先把目标预算行滚入视口，再定位编辑入口。若定位或打开预算弹层超时，且断点确认任务尚未提交，会刷新并按“继续本轮”的续跑逻辑重试一次；本轮成功后重新开始一小时倒计时。
+
+Windows 独立调速 v1.3.6 在首轮启动、定时续投及填写调控任务时识别千川公告和推广弹窗。遇到弹窗先保存原计划、预算和时长并刷新。刷新后再出现同一个或新的弹窗时会继续刷新，页面恢复后重新填写本轮调控任务。新建调控任务表单及其嵌套弹窗会从通用弹窗拦截中排除，继续自动填写预算与时长并执行提交前核验。独立版遇到弹窗挡住已点击的提交时，刷新后按原任务名核对。登录、验证和业务确认仍需人工处理。

@@ -144,6 +144,14 @@ for(const file of sources){
    assert.equal(e.api.refreshSpeedPromotion(e.run),false);assert.equal(e.events.length,0);
   }
  });
+ test(label+'：调控创建弹窗的嵌套 dialog 不会被误判为待人工处理',()=>{
+  const e=env(source);
+  const form=e.popup('新建调控任务 调控总预算 调控时长 调控方式 起量探索目标 任务名称');
+  const inner=e.popup('新建调控任务 提交');
+  form.contains=element=>element===inner;
+  inner.contains=()=>false;
+  assert.equal(e.api.speedPromotionPopup(),null);
+ });
  test(label+'：普通横幅不算弹窗，无 role 的 fixed 推广标题可识别',()=>{
   const e=env(source),heading=e.node('单号单账户升级多号多账户投放');
   e.headings.push(heading);assert.equal(e.api.speedPromotionPopup(),null);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川直播定时一键调速助手
 // @namespace    local.qianchuan.live-speed-scheduler
-// @version      1.3.3
+// @version      1.3.4
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
 // @description  当前直播计划定时调速；提交后容忍后台页面延迟，自动多次核对已建任务，禁止重复提交
@@ -197,16 +197,14 @@
     log(message);
     report(message);
   }
-  function blockCheck() {
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], .main-vmok-plugin-modal__wrap, .tools-vmok-plugin-modal__wrap'))
-      .filter(visible);
-    const words = dialogs.map(text).join(' ');
-    if (/验证码|滑块验证|登录失效|权限不足|访问受限|平台风控/.test(words)) {
-      throw new Error('出现登录、验证、权限或风控提示');
-    }
-    if (dialogs.some(el => !text(el).includes('新建调控任务'))) {
-      throw new Error('出现其他千川弹窗；请先人工处理');
-    }
+  function blockCheck(allowUnrelated = false) {
+    const popup = speedPromotionPopup();
+    if (!popup) return;
+    if (popup.protected) throw new Error('千川弹窗需要人工处理：' + popup.label);
+    if (allowUnrelated) return;
+    const error = new Error('检测到千川弹窗：' + popup.label);
+    error.code = 'SPEED_POPUP';
+    throw error;
   }
   function assertLease() {
     if (!activeRun(state.run)) return;
@@ -249,8 +247,8 @@
     const name = text(drawer.querySelector('[class*="title-"]')) || '';
     return { accountId: u.accountId, planId: u.planId, name, active: /投放中/.test(drawer.innerText.slice(0, 650)), drawer };
   }
-  function assertIdentity() {
-    blockCheck();
+  function assertIdentity(allowUnrelated = false) {
+    blockCheck(allowUnrelated);
     if (!state.run && !state.lock) throw new Error('尚未锁定直播计划');
     const lock = state.run && ['scheduled', 'submitting', 'needs_review'].includes(state.run.status) ? state.run : state.lock;
     if (!lock) throw new Error('尚未锁定直播计划');
@@ -275,7 +273,7 @@
     }
     throw new Error(label + '等待超时');
   }
-  async function click(el, label) {
+  async function click(el, label, beforeClick) {
     const resolve = typeof el === 'function' ? el : () => el;
     let target = resolve();
     if (!target || !target.isConnected) throw new Error(label + '不存在');
@@ -292,6 +290,7 @@
     if (state.stopRequested && state.run?.status !== 'submitting') throw new Error('用户请求停止，未继续提交');
     assertLease();
     assertIdentity();
+    if (beforeClick) beforeClick(target);
     target.click();
     await new Promise(resolve => setTimeout(resolve, 420));
   }
@@ -682,10 +681,12 @@
     const budget = one(field(modal, '调控总预算').querySelectorAll('input.main-vmok-plugin-input'), '调控总预算输入框');
     const hours = one(field(modal, '调控时长').querySelectorAll('input.main-vmok-plugin-input'), '调控时长输入框');
     const nameInput = one(field(modal, '任务名称').querySelectorAll('input.main-vmok-plugin-input'), '任务名称输入框');
-    setInput(budget, yuan(run.budgetCents));
-    setInput(hours, run.hours);
-    setInput(nameInput, name);
+    for (const [input, value] of [[budget, yuan(run.budgetCents)], [hours, run.hours], [nameInput, name]]) {
+      blockCheck();
+      setInput(input, value);
+    }
     await new Promise(resolve => setTimeout(resolve, 450));
+    blockCheck();
     if (Number(budget.value) !== run.budgetCents / 100) throw new Error('提交前调控总预算与锁定配置不一致');
     if (Number(hours.value) !== run.hours) throw new Error('提交前调控时长与锁定配置不一致');
     if (nameInput.value !== name) throw new Error('提交前任务名称与本轮任务名不一致');
@@ -876,60 +877,90 @@
     } catch (error) {
       const cancel = Array.from(modal.querySelectorAll('button.main-vmok-plugin-button'))
         .filter(x => visible(x) && text(x) === '取消');
-      if (cancel.length === 1) {
+      if (error.code !== 'SPEED_POPUP' && cancel.length === 1) {
         try { await click(cancel[0], '关闭未提交的调控弹窗'); }
         catch (closeError) { log('未能自动关闭未提交弹窗：' + closeError.message); }
       }
       throw error;
     }
-    if (state.stopRequested || localDay() !== run.day) throw new Error('已停止或跨日，首轮尚未提交');
-    assertLease();
-    if (directFirst && GM_getValue(firstKey, false)) throw new Error('本计划今日已有提交记录，请重新核对');
-    GM_setValue(firstKey, true);
-    if (directFirst) run.lastTodayCents = run.budgetCents;
-    run.pending = { name, budgetCents: run.budgetCents, clickedAt: Date.now(), hiddenAtSubmit: document.hidden };
-    run.status = 'submitting';
-    saveRun();
-    log('提交前锁定任务 ' + name + '；预算 ' + yuan(run.budgetCents) + ' 元，时长 ' + run.hours + ' 小时；页面' + (document.hidden ? '位于后台' : '位于前台'));
-    await click(submit, '提交一键起量任务');
+    await click(submit, '提交一键起量任务', target => {
+      if (target.disabled || state.stopRequested || localDay() !== run.day) throw new Error('提交按钮不可用、已停止或跨日，任务尚未提交');
+      if (target.closest('[role="dialog"]') !== modal || createModal() !== modal) throw new Error('一键调速提交前表单已变化');
+      if (directFirst && GM_getValue(firstKey, false)) throw new Error('本计划今日已有提交记录，请重新核对');
+      GM_setValue(firstKey, true);
+      if (directFirst) run.lastTodayCents = run.budgetCents;
+      run.pending = { name, budgetCents: run.budgetCents, clickedAt: Date.now(), hiddenAtSubmit: document.hidden };
+      run.status = 'submitting';
+      saveRun();
+      log('提交前锁定任务 ' + name + '；预算 ' + yuan(run.budgetCents) + ' 元，时长 ' + run.hours + ' 小时；页面' + (document.hidden ? '位于后台' : '位于前台'));
+    });
     await waitSubmittedModal(modal);
     await verifyPending();
   }
   function speedPromotionPopup() {
-    const selector = 'dialog[open],[role="dialog"],[role="alertdialog"],.main-vmok-plugin-modal__wrap,' +
-      '.tools-vmok-plugin-modal__wrap,.overall-release-modal-v2-wrap,.overall-star-material-guide-modal-wrap,.star-aigc-montage-modal';
-    const words = el => (text(el) + ' ' + (el.getAttribute?.('alt') || '') + ' ' + Array.from(el.querySelectorAll('img[alt]')).map(img => img.getAttribute('alt') || '').join(' ')).replace(/\s+/g, '');
-    const known = el => /全店托管重磅升级|单号单账户升级多号多账户投放|立即开启全店托管/.test(words(el));
+    const selector = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],.main-vmok-plugin-modal__wrap,' +
+      '.tools-vmok-plugin-modal__wrap,.overall-release-modal-v2-wrap,.overall-star-material-guide-modal-wrap,.star-aigc-montage-modal,.shepherd-element';
+    const words = el => [text(el), el.getAttribute('alt'), ...Array.from(el.querySelectorAll('img[alt]'), img => img.getAttribute('alt'))].filter(Boolean).join(' ');
+    const known = label => /全店托管重磅升级|单号单账户升级多号多账户投放|立即开启全店托管|^低效计划清理通知|千川体验小调研|星选素材已支持|开启联盟合作达人自动投/.test(label.replace(/\s+/g, ''));
     const roots = new Set(Array.from(document.querySelectorAll(selector)).filter(visible));
     // 无语义角色的宣传浮层，仅从已识别标题向上寻找 fixed 容器；普通页面横幅不算弹窗。
     for (const title of document.querySelectorAll('h1,h2,h3,h4,[role="heading"],[class*="title" i],img[alt]')) {
-      if (!visible(title) || !known(title) || text(title).length > 150) continue;
+      if (!visible(title) || !known(words(title)) || text(title).length > 150) continue;
       const dialog = title.closest(selector);
       if (dialog && visible(dialog)) { roots.add(dialog); continue; }
       for (let parent = title.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
         if (getComputedStyle(parent).position === 'fixed' && visible(parent)) { roots.add(parent); break; }
       }
     }
-    const blocked = /验证码|滑块|安全验证|人机验证|扫码|登录失效|重新登录|会话过期|权限不足|访问受限|平台风控|新建调控任务|新建追投任务|编辑预算|确认删除|确认提交|确认支付|支付密码/;
-    if (Array.from(roots).some(el => blocked.test(words(el)))) return null;
-    return Array.from(roots).find(known) || null;
+    const protectedText = /验证码|滑块|安全验证|人机验证|扫码|登录失效|重新登录|请先登录|会话过期|权限不足|访问受限|平台风控|新建追投任务|编辑预算|确认删除|确定删除|确认提交|确认支付|支付密码/;
+    let unrelated = null;
+    for (const el of roots) {
+      const label = words(el);
+      if (protectedText.test(label)) return { protected: true, label: label.slice(0, 100) };
+      if (label.includes('新建调控任务') && label.includes('调控总预算') && label.includes('调控时长')) continue;
+      const summary = label.slice(0, 100) || '未命名弹窗';
+      if (!known(label) && (label.includes('新建调控任务') ||
+          Array.from(el.querySelectorAll('button,[role="button"],input[type="submit"]')).some(button =>
+            visible(button) && (button.getAttribute('type') === 'submit' || /^(提交|删除|去删除|支付|充值|保存)/.test(text(button)) ||
+              (/^(确认|确定)/.test(text(button)) && /预算|追投|调控|删除|支付|充值|暂停/.test(label)))))) {
+        return { protected: true, label: summary };
+      }
+      unrelated ||= { protected: false, label: summary };
+    }
+    return unrelated;
+  }
+  function speedRoundLate(run) {
+    const recovering = run.promotionRefresh?.nextAt === run.nextAt && run.promotionRefresh.continuing;
+    return !recovering && Date.now() - run.nextAt > LATE_MS;
   }
   function refreshSpeedPromotion(run) {
     if (state.reloading) return true;
     if (!run || run.owner !== tabToken || run.status !== 'scheduled' || run.pending ||
         state.stopRequested || run.day !== localDay() || Date.now() < run.nextAt) return false;
-    if (!speedPromotionPopup()) return false;
+    const popup = speedPromotionPopup();
+    if (!popup || popup.protected) return false;
     assertLease();
     if (urlContext().accountId !== run.accountId) throw new Error('推广弹窗出现时账户已变化，未刷新或提交');
-    if (Date.now() - run.nextAt > LATE_MS) throw new Error('推广弹窗恢复已超过本轮5分钟窗口，未自动补投');
+    if (speedRoundLate(run)) throw new Error('弹窗出现时已错过本轮预定时间超过 5 分钟');
     const previous = run.promotionRefresh?.nextAt === run.nextAt ? run.promotionRefresh.attempts : 0;
-    if (previous >= 2) throw new Error('本轮推广弹窗刷新两次后仍出现，请人工处理；尚未提交本轮');
-    run.promotionRefresh = { nextAt: run.nextAt, attempts: previous + 1, requestedAt: Date.now() };
+    run.promotionRefresh = { nextAt: run.nextAt, attempts: previous + 1, requestedAt: Date.now(), continuing: true };
     run.refreshRequestedFor = run.nextAt;
     run.refreshCompletedFor = 0;
-    phase('检测到全店托管推广弹窗，刷新网页后继续本轮调控');
-    log('保存原计划和轮次，因推广弹窗刷新第 ' + (previous + 1) + ' 次；不点击推广入口');
+    phase('遇到千川弹窗，刷新后继续设置原调控任务');
+    log('第 ' + (previous + 1) + ' 次刷新，保留原轮次和参数。弹窗：' + popup.label);
     saveRun(); // 提交状态、原定时间、预算及已确认任务均保留，不创建新轮次。
+    state.reloading = true;
+    location.reload();
+    return true;
+  }
+  function refreshSpeedVerification(run, error) {
+    if (error?.code !== 'SPEED_POPUP' || !run?.pending || run.firstOnly || run.status !== 'submitting' ||
+        run.owner !== tabToken || run.day !== localDay() || urlContext().accountId !== run.accountId) return false;
+    assertLease();
+    run.pending.popupRefreshAt = Date.now();
+    run.pending.stopAfterVerify = state.stopAfterSubmit || !!run.pending.stopAfterVerify;
+    phase('提交后遇到千川弹窗，刷新后核对原任务');
+    saveRun();
     state.reloading = true;
     location.reload();
     return true;
@@ -955,9 +986,11 @@
   async function resumeAfterRefresh(run) {
     phase('网页已刷新，等待锁定计划和一键调速入口重新加载');
     const ready = await wait(() => {
-      if (speedPromotionPopup()) return 'promotion';
+      if (speedPromotionPopup()?.protected === false) return 'promotion';
       try {
-        const row = assertIdentity().row;
+        const identity = assertIdentity();
+        if (identity.drawer) return identity;
+        const row = identity.row;
         if (!row) return null;
         const labels = Array.from(row.querySelectorAll('td:nth-child(6) [class*="taskLabel-"]'))
           .filter(x => text(x) === '一键调速');
@@ -965,12 +998,12 @@
           ?.querySelector('iconpark-icon[name="oc-icon-plus"]') : null;
       } catch (_) { return null; }
     }, '刷新后锁定计划和一键调速“+”入口', 30000);
-    if (ready === 'promotion' || speedPromotionPopup()) {
+    if (ready === 'promotion' || speedPromotionPopup()?.protected === false) {
       refreshSpeedPromotion(run);
       return false;
     }
     if (state.stopRequested) throw new Error('用户请求停止，未提交下一轮');
-    if (Date.now() - run.nextAt > LATE_MS) throw new Error('刷新后错过预定时间超过 5 分钟；不自动补投');
+    if (speedRoundLate(run)) throw new Error('刷新后错过预定时间超过 5 分钟；不自动补投');
     assertLease();
     run.refreshCompletedFor = run.nextAt;
     saveRun();
@@ -986,10 +1019,15 @@
     try {
       const run = state.run;
       if (!run || run.owner !== tabToken || run.status !== 'scheduled') throw new Error('当前标签页没有可执行的轮次');
-      if (!first && Date.now() - run.nextAt > LATE_MS) throw new Error('错过预定时间超过 5 分钟；不自动补投');
+      if (!first && speedRoundLate(run)) throw new Error('错过预定时间超过 5 分钟；不自动补投');
       if (!first && Date.now() < run.nextAt) return;
-      if (!first) {
-        if (refreshSpeedPromotion(run)) return;
+      if (refreshSpeedPromotion(run)) return;
+      if (first && run.promotionRefresh?.nextAt === run.nextAt && run.promotionRefresh.continuing) {
+        phase('网页已刷新，等待恢复原调控任务');
+        await wait(() => {
+          try { return assertIdentity(); } catch (_) { return null; }
+        }, '刷新后锁定的直播计划', 30000);
+      } else if (!first) {
         if (run.refreshRequestedFor !== run.nextAt) {
           await refreshBeforeNextRound(run);
           return;
@@ -997,9 +1035,12 @@
         if (run.refreshCompletedFor !== run.nextAt && !await resumeAfterRefresh(run)) return;
       }
       if (state.stopRequested) throw new Error('用户请求停止，未提交下一轮');
-      if (!first && refreshSpeedPromotion(run)) return;
       await submitOnce(directFirst);
     } catch (error) {
+      if (error?.code === 'SPEED_POPUP') {
+        try { if (refreshSpeedPromotion(state.run) || refreshSpeedVerification(state.run, error)) return; }
+        catch (refreshError) { error = refreshError; }
+      }
       const message = error && error.message || String(error);
       if (state.run) {
         if (state.run.pending || state.run.status === 'submitting') stopRun(message + '；结果不明确，请先到调控页核对任务，禁止直接重提', 'needs_review');
@@ -1025,7 +1066,7 @@
       if (activeRun(other)) throw new Error('该计划今天已有其他标签页的运行或待核对轮次（开始于 ' +
         timeText(other.startedAt) + '）；请在原计划标签页处理，避免重复提交');
       const form = readCfg();
-      assertIdentity();
+      assertIdentity(true);
       if (!tabToken) throw new Error('浏览器未提供可跨刷新识别的当前标签页');
       const run = {
         ...state.lock, ...form, owner: tabToken, day: localDay(), status: 'scheduled',
@@ -1033,10 +1074,11 @@
         firstOnly: firstOnly === true, orchestrationId,
         lastTodayCents: 0, lastScanAt: 0, logs: [], reason: ''
       };
-      state.run = run;
-      saveRun();
       const previousOwnerRun = other?.owner ? GM_getValue('qc-live-speed-scheduler-run-v2-' + other.owner, null) : null;
       const directFirst = !hasSubmittedToday(run, [saved, previousOwnerRun]);
+      run.firstCycle = { nextAt: run.nextAt, directFirst };
+      state.run = run;
+      saveRun();
       log(directFirst ? '今日首次启动，按设定金额和时长创建首轮' : '今日已有本助手提交记录，先核对再启动');
       await cycle(true, directFirst);
     } catch (error) { phase('启动失败：' + error.message); }
@@ -1190,7 +1232,12 @@
       return;
     }
     if (!state.run || !['scheduled', 'submitting'].includes(state.run.status)) return;
-    if (state.reloading) {
+    if (state.run.status === 'submitting' && state.run.pending?.popupRefreshAt) {
+      state.stopAfterSubmit = true;
+      state.run.pending.stopAfterVerify = true;
+      saveRun();
+      phase('已请求停止；待当前提交结果核对后结束');
+    } else if (state.reloading) {
       stopRun('用户停止自动续投；下一轮刷新后不会提交');
     } else if (state.busy && state.run.status === 'submitting') {
       state.stopAfterSubmit = true;
@@ -1249,8 +1296,17 @@
     render();
     try {
       // 页面从后台恢复后只核对已提交任务，不重新打开创建弹窗或重复提交。
+      if (run.pending.popupRefreshAt) {
+        if (Date.now() - run.pending.popupRefreshAt < TICK_MS) return;
+        await wait(() => {
+          try { return assertIdentity(); } catch (_) { return null; }
+        }, '刷新后核对原调控任务', 30000);
+        state.stopAfterSubmit ||= !!run.pending.stopAfterVerify;
+      }
       await verifyPending();
     } catch (error) {
+      try { if (refreshSpeedVerification(run, error)) return; }
+      catch (refreshError) { error = refreshError; }
       const message = error && error.message || String(error);
       if (state.run?.pending || state.run?.status === 'submitting') {
         stopRun(message + '；结果不明确，请先到调控页核对任务，禁止直接重提', 'needs_review');
@@ -1269,7 +1325,8 @@
       recoverSubmitting();
       return;
     }
-    if (run.status !== 'scheduled' || state.busy || run.firstOnly) return;
+    const recovering = run.promotionRefresh?.nextAt === run.nextAt && run.promotionRefresh.continuing;
+    if (run.status !== 'scheduled' || state.busy || (run.firstOnly && !recovering)) return;
     const saved = GM_getValue(RUN_KEY, null);
     const plan = GM_getValue(planRunKey(run), null);
     if (!saved || saved.startedAt !== run.startedAt || saved.owner !== tabToken || saved.status !== 'scheduled' ||
@@ -1279,7 +1336,10 @@
       return;
     }
     if (localDay() !== run.day) { stopRun('日期已变更，本轮结束', 'complete'); return; }
-    if (Date.now() >= run.nextAt) cycle(false);
+    if (recovering && Date.now() - run.promotionRefresh.requestedAt < TICK_MS) return;
+    if (Date.now() < run.nextAt) return;
+    if (recovering && run.firstCycle?.nextAt === run.nextAt) cycle(true, run.firstCycle.directFirst);
+    else cycle(false);
   }
 
   host.style.cssText = 'position:fixed;z-index:2147483646;inset:0;pointer-events:none';
@@ -1308,7 +1368,7 @@
     const countdown = displayNext ? durationText(displayNext - Date.now()) : '—';
     const remainingCents = run ? Math.max(0, run.capCents - (run.lastTodayCents || 0)) : null;
     shadow.innerHTML = css + `<button id="launch" class="launcher" title="点击展开，拖动调整位置" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%">调速助手</button>
-      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.3 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
+      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.4 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="eyebrow">锁定当前直播计划</div><div class="title">${esc(lock?.planName || '尚未锁定')}</div><div class="muted">账户 ${esc(lock?.accountId || '—')} · 计划 ${esc(lock?.planId || '—')}</div>${!urlContextSafeDetail() ? `<label class="field">当前页在投计划<select id="plan-choice" ${state.busy || active ? 'disabled' : ''}><option value="">请选择计划</option>${lockedOptions}</select></label>` : '<div class="hint">当前位于直播计划详情页，可直接锁定该计划。</div>'}<div class="row"><button class="btn" id="lock" ${state.busy || active ? 'disabled' : ''}>锁定当前计划</button></div></div>
       <div class="card"><div class="eyebrow">一键调速参数</div><div class="hint">调控工具：一键调速 · 调控方式：一键起量 · 起量探索目标：直播间购买</div><div class="grid"><label class="field">单次调控总预算（元）<input id="budget" type="number" min="0.01" step="0.01" value="${esc(cfg.budget)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">调控时长（小时）<input id="hours" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.hours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">续投间隔（小时）<input id="interval" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.intervalHours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">该计划当日上限（元）<input id="cap" type="number" min="0.01" step="0.01" value="${esc(cfg.dailyCap)}" ${state.busy || active ? 'disabled' : ''}></label></div><div class="hint">上限计入当前计划今天调控列表中的全部一键调速任务，包括人工创建的任务。下一次提交会超出上限时结束本轮。</div></div>
       <div class="card"><div class="eyebrow">执行</div><div class="hint warn">每天首次启动直接按设定预算和时长创建，首轮计入当日上限。提交后核对新任务和今日预算，再按设定间隔续投。当天再次启动时先核对任务。</div><div class="row"><button class="btn primary" id="start" ${state.busy || active ? 'disabled' : ''}>启动定时调速</button><button class="btn stop" id="stop" ${run && (['scheduled', 'submitting'].includes(run.status) || (state.busy && run.takeoverCheckPending)) ? '' : 'disabled'}>停止</button></div><div class="row"><button class="btn" id="takeover" ${state.busy || state.reloading || !state.lock ? 'disabled' : ''}>本机接管并核对今日任务</button></div><div class="hint">按千川今日最新的一键起量任务恢复倒计时。接管本浏览器中同一计划的定时，其他电脑的脚本独立运行。</div>${run && run.status === 'needs_review' && !run.takeoverCheckPending ? '<div class="row"><button class="btn" id="reconcile">核对已提交任务并恢复定时（不重提）</button></div>' : ''}</div>
@@ -1364,7 +1424,7 @@
   if (state.run) {
     state.lock = { accountId: state.run.accountId, planId: state.run.planId, planName: state.run.planName };
     state.selectedId = state.run.planId;
-    if (state.run.status === 'submitting') {
+    if (state.run.status === 'submitting' && !state.run.pending?.popupRefreshAt) {
       state.run.status = 'needs_review';
       state.run.reason = '页面在提交结果确认前刷新；禁止自动重提';
       saveRun();

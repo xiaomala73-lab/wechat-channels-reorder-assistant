@@ -14,7 +14,7 @@ for (const file of sources) {
   function fixture(header, activePlan = planId) {
     const source = fs.readFileSync(file, 'utf8');
     const start = source.indexOf('function detailIdentity()');
-    const end = source.indexOf('function assertIdentity()', start);
+    const end = source.indexOf('function assertIdentity(', start);
     const openStart = source.indexOf('async function openTasks()');
     const openEnd = source.indexOf('async function closeTasks()', openStart);
     const speed = {innerText:'一键调速',className:'main-vmok-plugin-radio-item--checked',isConnected:true};

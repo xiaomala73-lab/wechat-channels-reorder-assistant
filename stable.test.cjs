@@ -125,7 +125,7 @@ test('the stable package matches its source build and contains a single userscri
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-windows.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), script);
   assert.equal((script.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(script, /^\/\/ @version\s+0\.2\.26$/m);
+  assert.match(script, /^\/\/ @version\s+0\.2\.27$/m);
   assert.match(script, /LIVE_PLAN_ROI_DEFAULTS = Object\.freeze\(\{ '1837421927864619': 1, '1832698106712151': 2 \}\)/);
   assert.doesNotMatch(script, /tampermonkey:|data-qc-auto-cmd|unsafeWindow|channelReady/);
 });
@@ -134,7 +134,7 @@ test('the Android installer has its own namespace and keeps the Windows build in
   const file = path.join(__dirname, 'qianchuan-orchestrator-stable-android.user.js');
   assert.equal(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), androidScript);
   assert.equal((androidScript.match(/^\/\/ ==UserScript==$/gm) || []).length, 1);
-  assert.match(androidScript, /^\/\/ @version\s+0\.2\.23$/m);
+  assert.match(androidScript, /^\/\/ @version\s+0\.2\.24$/m);
   assert.match(androidScript, /^\/\/ @namespace\s+local\.qianchuan\.orchestrator\.android$/m);
   assert.match(androidScript, /^\/\/ @downloadURL\s+.*\/qianchuan-orchestrator-stable-android\.user\.js$/m);
   assert.doesNotMatch(androidScript, /qc-orch-stable-run-v1|qianchuan-orchestrator-stable-windows\.user\.js|tampermonkey:|unsafeWindow/);
@@ -534,7 +534,7 @@ test('Android keeps thirty-eight steps and can open the selected late account', 
   const shadow = page.nodes.get('qc-orchestrator-root').shadowRoot;
   const steps = page.newRun(0, '', true).steps;
   assert.equal(steps.length, 38);
-  assert.match(shadow.innerHTML, /安卓 v0\.2\.23/);
+  assert.match(shadow.innerHTML, /安卓 v0\.2\.24/);
   assert.equal((shadow.innerHTML.match(/<option /g) || []).length, 38);
   const index = steps.findIndex(step => step.planId === '1832800495529143' && step.kind === 'chase');
   shadow.getElementById('start-from').onchange({ isTrusted: true, target: { value: String(index) } });
@@ -1480,7 +1480,7 @@ for (const [platform, bundle] of [['Windows', script], ['Android', androidScript
     const verifyTo = bundle.indexOf('async function verifyPending(', verifyFrom);
     const target = { accountId: 'a', planId: 'p', orchestrationId: 'run:1' };
     const run = { ...target, status: 'scheduled', firstOnly: true, day: 'today', budgetCents: 20000, capCents: 160000 };
-    const button = { disabled: false };
+    const button = { disabled: false, closest: () => modal };
     const modal = { querySelectorAll: () => [button] };
     const events = [];
     let dialogCloses = false;
@@ -1490,9 +1490,9 @@ for (const [platform, bundle] of [['Windows', script], ['Android', androidScript
       state: { run }, document: { hidden: false }, localDay: () => 'today', assertIdentity() {}, assertLease() {}, phase() {},
       GM_getValue: () => submitMarker, GM_setValue: () => { submitMarker = true; },
       firstSubmitKey: () => 'first', taskName: () => 'original-name', yuan: cents => cents / 100,
-      openCreateModal: () => modal, prepareModal: async () => {},
+      openCreateModal: () => modal, createModal: () => modal, prepareModal: async () => {},
       one: list => list[0], text: () => '提交', saveRun() {}, log() {},
-      click: async el => { assert.equal(el, button); events.push('submit'); },
+      click: async (el, _label, beforeClick) => { assert.equal(el, button); beforeClick(el); events.push('submit'); },
       waitSubmittedModal: async () => { if (!dialogCloses) throw new Error('dialog still open'); },
       verifyPending: () => assert.fail('must not scan after submit'),
       scanToday: () => assert.fail('must not scan on interrupted recovery'),

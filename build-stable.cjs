@@ -3,8 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const windowsVersion = '0.2.26';
-const androidVersion = '0.2.23';
+const windowsVersion = '0.2.27';
+const androidVersion = '0.2.24';
 const additionalAccounts = [
   {
     accountId: '1784966466243595',
@@ -25,7 +25,7 @@ const additionalAccounts = [
   },
 ];
 const scripts = [
-  ['speed', 'qianchuan-live-speed-windows', '1.3.3', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
+  ['speed', 'qianchuan-live-speed-windows', '1.3.4', 'autoRunSummary', 'qc-live-speed-scheduler-root'],
   ['governor', 'qianchuan-task-governor-windows', '0.2.1', 'autoPreview', 'qc-task-governor-root'],
   ['chase', 'qianchuan-chase-windows', '0.5.3', 'autoRunSummary', 'qc-chase-helper-root'],
 ];
@@ -1311,9 +1311,25 @@ function adaptOrchestratedSpeed(text, android) {
     '    if (directFirst && !GM_getValue(firstKey, false)) {');
   text = replaceOnce(text, "'今日已有本助手提交记录，先核对再启动');",
     "(firstOnly && orchestrationId ? '今日已有本助手提交记录，检查本地记录后跳过首轮' : '今日已有本助手提交记录，先核对再启动'));");
-  text = replaceOnce(text, "    run.status = 'submitting';\n    saveRun();\n    log('提交前锁定任务",
-    "    if (orchestratedFirst) run.pending.skipListCheck = true;\n" +
-    "    run.status = 'submitting';\n    saveRun();\n    log('提交前锁定任务");
+  const pendingIndent = '      ';
+  const pendingMarker = pendingIndent + "run.status = 'submitting';\n" + pendingIndent + "saveRun();\n" + pendingIndent + "log('提交前锁定任务";
+  text = replaceOnce(text, pendingMarker,
+    pendingIndent + 'if (orchestratedFirst) run.pending.skipListCheck = true;\n' + pendingMarker);
+  text = replaceOnce(text, '  function timerTick() {',
+      '  function totalOwnsSpeedRound(run) {\n' +
+      '    const total = loadRun();\n' +
+      '    const step = total?.steps[total.idx];\n' +
+      "    return total?.status === 'running' && total.tab === TAB && step?.kind === 'speed' && step.sub === 'started' &&\n" +
+      "      run.orchestrationId === total.id + ':' + step.code && run.accountId === step.accountId && run.planId === step.planId;\n" +
+      '  }\n  function timerTick() {');
+  text = replaceOnce(text, '    if (recovering && Date.now() - run.promotionRefresh.requestedAt < TICK_MS) return;',
+      '    if (recovering && run.firstOnly && !totalOwnsSpeedRound(run)) return;\n' +
+      '    if (recovering && Date.now() - run.promotionRefresh.requestedAt < TICK_MS) return;');
+  text = replaceOnce(text, "    await click(submit, '提交一键起量任务', target => {",
+      "    await click(submit, '提交一键起量任务', target => {\n" +
+      '      if (orchestratedFirst && run.promotionRefresh?.continuing && run.promotionRefresh.nextAt === run.nextAt && !totalOwnsSpeedRound(run)) {\n' +
+      "        throw new Error('总控步骤已停止或切换，未提交调控任务');\n" +
+      '      }');
   text = replaceOnce(text, '    await waitSubmittedModal(modal);\n    await verifyPending();',
     '    await waitSubmittedModal(modal);\n' +
     '    if (orchestratedFirst) {\n' +
@@ -1351,6 +1367,9 @@ function adaptOrchestratedSpeed(text, android) {
     '      activeDuringVerify: r.activeDuringVerify, skippedPriorSubmission: !!r.skippedPriorSubmission,\n' +
     '      submittedWithoutReview: !!r.submittedWithoutReview,\n' +
     '      retryablePreflight: canRetrySpeedPreflight(r),');
+  text = replaceOnce(text, '      activeDuringVerify: r.activeDuringVerify,',
+    '      popupRecovery: r.status === \'scheduled\' && r.promotionRefresh?.nextAt === r.nextAt && !!r.promotionRefresh?.continuing,\n' +
+    '      activeDuringVerify: r.activeDuringVerify,');
   if (android) return adaptAndroidSpeed(text);
   return replaceOnce(text, "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对', 'complete');",
     "stopRun('首轮任务 ' + hit.id + ' 已按原任务名称、预算和时长核对' +\n" +
@@ -2048,6 +2067,10 @@ function build(directory, { android = false } = {}) {
     throw new Error('Experimental message channel is still present in the stable build');
   }
   text = adaptChaseReviewController(adaptPopupRefreshFirst(adaptSpeedRecovery(text)));
+  text = replaceOnce(text, "return s && !s.busy && s.run?.status !== 'submitting' ? s : null;",
+    "return s && !s.busy && s.run?.status !== 'submitting' && !(matchingTarget(s.run, target) && s.run.popupRecovery) ? s : null;");
+  text = replaceOnce(text, "      if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running') {",
+    "      if (st?.lastCmd?.id === id && st.lastCmd.state !== 'running' && !(name === 'speed' && st.reloading)) {");
   return android ? adaptAndroid(adaptAndroidChaseFlow(text)) :
     adaptWindowsGovernor(adaptWindowsChaseRecovery(text));
 }

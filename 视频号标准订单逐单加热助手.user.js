@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频号标准订单逐单加热助手
 // @namespace    local.channels.standard-order-reorder
-// @version      0.2.20
+// @version      0.2.21
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @description  短视频与直播标准订单逐单追投，支持批量预算与成交/ROI出价、名称库、扫码与免验证提交
@@ -25,6 +25,9 @@
   const HOURLY_DEFAULTS = {minimum:'0.5', budget:'300', bidMode:'cost', bid:'9.9'};
   const TAB_KEY = ROOT + ':tab';
   const NAME_LIBRARY_KEY = ROOT + ':name-library:v1';
+  const PRODUCT_LIBRARY_KEY = ROOT + ':product-name-libraries:v1';
+  const PRODUCT_CATEGORIES_KEY = ROOT + ':product-categories:v1';
+  const LEGACY_CATEGORY = '原名称库';
   // 仅用于首次迁移旧版默认清单，后续由独立名称库保存。
   const DEFAULT_NAMES_KEY = ROOT + ':default-names:v1';
   const BUILTIN_NAMES = [
@@ -38,7 +41,24 @@
     const legacyNames = GM_getValue(DEFAULT_NAMES_KEY, '');
     GM_setValue(NAME_LIBRARY_KEY, parseNames(BUILTIN_NAMES + '\n' + legacyNames).join('\n'));
   }
-  const defaultNames = GM_getValue(NAME_LIBRARY_KEY, BUILTIN_NAMES);
+  let productLibraries = GM_getValue(PRODUCT_LIBRARY_KEY, null);
+  let productCategories = GM_getValue(PRODUCT_CATEGORIES_KEY, null);
+  if (!productLibraries || typeof productLibraries !== 'object' || Array.isArray(productLibraries)) {
+    productLibraries = {[LEGACY_CATEGORY]: parseNames(GM_getValue(NAME_LIBRARY_KEY, BUILTIN_NAMES)).join('\n')};
+    GM_setValue(PRODUCT_LIBRARY_KEY, productLibraries);
+  }
+  if (!Array.isArray(productCategories) || !productCategories.length) {
+    productCategories = Object.keys(productLibraries);
+    if (!productCategories.includes(LEGACY_CATEGORY)) productCategories.unshift(LEGACY_CATEGORY);
+    GM_setValue(PRODUCT_CATEGORIES_KEY, productCategories);
+  }
+  if (!productCategories.every(name => typeof name === 'string' && name.trim()) ||
+      !productCategories.every(name => Object.prototype.hasOwnProperty.call(productLibraries, name))) {
+    productCategories = [...new Set([LEGACY_CATEGORY, ...Object.keys(productLibraries)])];
+    for (const name of productCategories) if (typeof productLibraries[name] !== 'string') productLibraries[name] = '';
+    GM_setValue(PRODUCT_CATEGORIES_KEY, productCategories);
+    GM_setValue(PRODUCT_LIBRARY_KEY, productLibraries);
+  }
   let tabId = '';
   try {
     tabId = sessionStorage.getItem(TAB_KEY) || '';
@@ -56,7 +76,8 @@
     approvedQueueKey: '', pausedFrom: '', currentError: '', logs: [],
     completedSinceRefresh: 0, refreshCheckpoint: null, hourlyQueueId: '', hourlySettings: {}, lastHourlyScan: null
   }, stored && typeof stored === 'object' ? stored : {});
-  if (!state.names) state.names = defaultNames;
+  if (!state.productCategory || !productCategories.includes(state.productCategory)) state.productCategory = LEGACY_CATEGORY;
+  if (!state.names) state.names = productLibraries[state.productCategory] || '';
   // 兼容旧版已超时/刷新中断的提交，禁止把原表单重新当作未提交订单。
   if (currentItem() && (state.stage === 'submitting' ||
       /提交结果需要核对|提交后页面曾刷新/.test(state.currentError))) {
@@ -137,7 +158,47 @@
   }
   function parseNames(value) { return [...new Set(String(value).split(/[\n,，、;；]+/).map(clean).filter(Boolean))]; }
   function canEditNames() { return !busy && ['idle','ready','complete'].includes(state.stage); }
-  function libraryNames() { return parseNames(GM_getValue(NAME_LIBRARY_KEY, BUILTIN_NAMES)); }
+  function saveProductLibraries() {
+    GM_setValue(PRODUCT_LIBRARY_KEY, productLibraries);
+    GM_setValue(PRODUCT_CATEGORIES_KEY, productCategories);
+  }
+  function libraryNames(category = state.productCategory) {
+    return parseNames(productLibraries[category] || '');
+  }
+  function changeProductCategory(category) {
+    if (!canEditNames() || !productCategories.includes(category)) return;
+    state.productCategory = category;
+    namesDraft = libraryNames(category).join('\n');
+    state.names = namesDraft;
+    state.namesDraft = namesDraft;
+    state.matches = []; state.choices = {}; state.edits = {};
+    state.scanComplete = false; state.pageCount = 0; state.lastSourcePage = 0;
+    state.approvedQueueKey = ''; state.stage = 'idle';
+    nameLibraryDraft = null;
+    nameLibraryOpen = false;
+    log('已切换商品分类：' + category + '，已载入该分类的名称库');
+  }
+  function addProductCategory(name) {
+    if (!canEditNames()) return;
+    const category = clean(name);
+    if (!category || category.length > 30) { log('商品分类名称须为 1～30 个字符'); return; }
+    if (productCategories.includes(category)) { log('该商品分类已存在：' + category); return; }
+    productCategories = [...productCategories, category];
+    productLibraries[category] = '';
+    saveProductLibraries();
+    changeProductCategory(category);
+    render();
+  }
+  function removeProductCategory() {
+    if (!canEditNames() || productCategories.length <= 1) return;
+    const category = state.productCategory;
+    if (!window.confirm('确定删除商品分类“' + category + '”及其 ' + libraryNames(category).length + ' 个名称吗？')) return;
+    productCategories = productCategories.filter(name => name !== category);
+    delete productLibraries[category];
+    saveProductLibraries();
+    changeProductCategory(productCategories[0]);
+    render();
+  }
   function restoreLibraryNames() {
     if (!canEditNames()) return;
     const names = libraryNames();
@@ -159,7 +220,8 @@
       log('名称库有未保存的修改，请先点击“保存名称库”，再加入当前清单'); return;
     }
     const names = [...new Set([...previous, ...current])];
-    GM_setValue(NAME_LIBRARY_KEY, names.join('\n'));
+    productLibraries[state.productCategory] = names.join('\n');
+    saveProductLibraries();
     nameLibraryDraft = names.join('\n');
     nameLibraryOpen = false;
     log('当前清单已加入名称库：新增 ' + (names.length - previous.length) + ' 个，共 ' + names.length + ' 个名称');
@@ -167,7 +229,8 @@
   function saveNameLibrary() {
     if (!canEditNames()) return;
     const names = parseNames(nameLibraryDraft ?? '');
-    GM_setValue(NAME_LIBRARY_KEY, names.join('\n'));
+    productLibraries[state.productCategory] = names.join('\n');
+    saveProductLibraries();
     nameLibraryDraft = names.join('\n');
     nameLibraryOpen = false;
     log('已保存名称库，共 ' + names.length + ' 个名称；点击“从名称库恢复”可填入当前清单');
@@ -1492,7 +1555,7 @@
           <ul style="margin:4px 0;padding-left:17px">${lastHourlyScan.details.map(line => '<li>' + esc(line) + '</li>').join('')}</ul></details>` : ''}` : ''}
       </div>`;
     const libraryCount = libraryNames().length;
-    const nameLibraryEditor = nameLibraryOpen ? `<div class="group" style="margin-top:10px;border:1px solid #e1e8f1;border-radius:9px"><div class="title">管理名称库 · 已保存 ${libraryCount} 个</div><div class="muted">每行一个名称，可直接新增、删除或改名；点击保存后生效。保存后可从名称库恢复到当前清单。</div><textarea id="nameLibraryDraft" aria-label="名称库" style="min-height:180px" ${namesEditable?'':'disabled'}>${esc(nameLibraryDraft ?? '')}</textarea><div class="row"><button class="btn primary" id="saveNameLibrary" ${namesEditable?'':'disabled'}>保存名称库</button><button class="btn" id="addBuiltinNames" ${namesEditable?'':'disabled'}>补回内置名称</button></div><div class="muted">“补回内置名称”会把最初内置的名称补入编辑框，点击保存后生效。名称库保存在当前浏览器中。</div></div>` : '';
+    const nameLibraryEditor = nameLibraryOpen ? `<div class="group" style="margin-top:10px;border:1px solid #e1e8f1;border-radius:9px"><div class="title">管理「${esc(state.productCategory)}」名称库 · 已保存 ${libraryCount} 个</div><div class="muted">每行一个名称，可直接新增、删除或改名；点击保存后生效。保存后可从当前商品分类恢复到当前清单。</div><textarea id="nameLibraryDraft" aria-label="${esc(state.productCategory)}名称库" style="min-height:180px" ${namesEditable?'':'disabled'}>${esc(nameLibraryDraft ?? '')}</textarea><div class="row"><button class="btn primary" id="saveNameLibrary" ${namesEditable?'':'disabled'}>保存名称库</button>${state.productCategory === LEGACY_CATEGORY ? `<button class="btn" id="addBuiltinNames" ${namesEditable?'':'disabled'}>补回内置名称</button>` : ''}</div><div class="muted">原名称库已保存在「${esc(LEGACY_CATEGORY)}」。其他分类的名称清单分别保存于当前浏览器。</div></div>` : '';
     const selectedCount = selectedNames().length;
     const batchEditor = !hourly && state.stage === 'ready' && selectedCount ? `<div class="group" style="margin:8px 0;border:1px solid #c9dcf7;border-radius:9px;background:#f8fbff"><div class="title">批量修改 · 已选 ${selectedCount} 单</div><label>统一追投预算（元）<input id="batchBudget" type="number" min="100" max="300000" step="100" value="${esc(state.batchBudget)}" placeholder="留空保留逐单预算" ${busy?'disabled':''}></label><label>统一投放目标<select id="batchBidMode" ${busy?'disabled':''}>${bidModeOptions(state.batchBidMode, '', true)}</select></label><label>${state.batchBidMode === 'roi' ? '统一 ROI 出价（倍）' : '统一成交出价（元）'}<input id="batchBid" type="number" step="0.01" value="${esc(state.batchBid)}" placeholder="${state.batchBidMode === 'roi' ? '0.5～50，例如 2.3' : '0.1～5000，例如 10.5'}" ${busy||state.batchBidMode==='keep'?'disabled':''}></label><div class="row"><button class="btn primary" id="applyBatch" ${busy?'disabled':''}>批量应用到已选订单</button></div><div class="muted">填写后点击批量应用，再核对下方每单参数。预算留空可只改目标与出价；不修改目标时可只改预算。ROI 目标下短视频预算至少 300 元，直播至少 200 元。</div></div>` : '';
     const selected = names.map(name => {
@@ -1519,10 +1582,10 @@
     if (item?.submittedAt && ['await_result','await_payment','needs_review','paused'].includes(state.stage)) {
       action += '<div class="hint">如已付款但未识别，请先在平台核对新订单名称、预算及付款状态，返回标准订单列表后人工确认。此操作会跳过本单的自动核验。</div><div class="row"><button class="btn" id="manualPaid">已人工核实付款，完成本单</button></div>';
     }
-    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.20 · 首笔同名订单决定 ROI 入选 · 来源 ID 定位 · 扫码 / 免验证支付</small></div><button id="min" title="最小化">−</button></div><div class="body">
+    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.21 · 商品分类名称库 · 首笔同名订单决定 ROI 入选</small></div><button id="min" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="title">账户与进度</div><div class="muted">${esc(state.account || accountName() || '尚未锁定账户')}</div><div class="status">${esc({idle:'等待查找来源订单',scanning:'正在扫描第 '+state.pageCount+' 页',ready:filtering ? (selectedCount ? '已预选当天符合条件的订单，请核对' : '当天没有订单符合筛选条件') : '已预选各名称最靠前的订单，请核对',locating:'正在定位来源订单',awaiting_consent:'等待核对本轮剩余订单',opening:'正在打开“再来一单”',review:approvedFor(item) ? '正在核对新单并自动提交' : '等待核对本单并提交',submitting:'已点击提交，正在核实平台结果',await_result:'已提交，持续等待支付结果',await_payment:'等待你扫码支付',verifying_payment:'支付后核对并返回列表',returning:'正在返回标准订单列表',refreshing:'每 10 笔自动刷新，加载后继续',needs_review:'已暂停，需核对当前结果',paused:'已暂停',complete:'队列全部完成'}[state.stage] || state.stage)}</div>${item ? `<div class="hint">新单：${esc(targetName(item))} · 追投预算 ¥${esc(targetBudget(item))}<br>来源：${esc(item.name)} · ${esc(item.id)} · 原预算 ¥${esc(item.budget)}<br>${esc(bidSummary(item))}${state.reviewAmount != null ? ' · 本单需支付 ¥'+esc(state.reviewAmount) : ''}</div>` : ''}${action}</div>
       ${hourlyCard}
-      <div class="card"><button id="toggleSettings" class="settingsToggle">${expanded ? '收起设置' : '展开设置'}</button><div class="title">来源订单与新单设置</div>${!expanded ? `<div class="settingsSummary">${state.queue.length ? '本轮已锁定 '+state.queue.length+' 单，新名称和追投预算可在下方队列查看。' : '展开后扫描订单、编辑新名称和追投预算。'}</div>` : ''}<div style="display:${expanded ? 'block' : 'none'};clear:both"><div class="muted">每行一个完整名称。本次清单可临时删改，需要完整清单时点击“从名称库恢复”；长期增删请进入“管理名称库”并保存。首次扫描从第一页找齐，执行时优先按记录页码和来源 ID 定位。</div><textarea id="names" placeholder="增香液-12&#10;增香液-13&#10;增香液-14" ${namesEditable?'':'disabled'}>${esc(namesDraft)}</textarea><div class="row"><button class="btn" id="restoreLibraryNames" ${namesEditable?'':'disabled'}>从名称库恢复</button><button class="btn" id="toggleNameLibrary" ${namesEditable?'':'disabled'}>${nameLibraryOpen?'收起名称库':'管理名称库'}（${libraryCount}）</button></div><div class="row"><button class="btn" id="saveDefaultNames" ${namesEditable?'':'disabled'}>当前清单加入名称库</button><button class="btn" id="scan" ${namesEditable?'':'disabled'}>扫描订单</button>${!hourly && state.stage === 'scanning' ? '<button class="btn danger" id="cancelScan">停止扫描</button>' : ''}</div>${nameLibraryEditor}<label>最低直接成交 ROI<input id="roiMinimum" type="text" inputmode="decimal" value="${esc(state.roiMinimum)}" placeholder="例如 2.0，留空按名称扫描" ${busy || !canScan ? 'disabled' : '' }></label><div class="muted">填写后，仅查今天创建的订单。按列表顺序，每个名称只检查第一笔；第一笔必须消耗完成且直接成交 ROI 达标，后续同名订单不能替代。</div>${state.matches.length || state.scanComplete ? `<div class="muted" style="margin:8px 0">已扫描 ${state.pageCount} 页，找到 ${state.matches.length}/${names.length} 个名称</div>${batchEditor}<div class="list">${selected}</div>${!hourly && state.stage === 'ready' && selectedCount ? `<div class="hint">请核对本轮 ${selectedCount} 单的来源编号、新订单名称、追投预算、投放目标和出价。<span id="targetTotal">${totalBudget == null ? '请检查新名称、预算及目标出价' : '追投预算合计 ¥' + totalBudget.toFixed(2)}</span>。点击开始表示你已阅读并同意《微信视频号企业账号加热功能服务协议》及页面显示的《成本保障规则》（如有）；授权助手逐单核实新单金额、勾选协议并提交及支付。平台要求扫码时等待你扫码；显示“免验证提交”时直接提交付款，核对成功后继续下一单。</div>` : ''}<div class="row"><button class="btn primary" id="start" ${!namesEditable || state.stage !== 'ready' || !selectedCount ? 'disabled' : ''}>已核对并同意协议，授权本轮提交及支付</button></div>` : ''}</div>
+      <div class="card"><button id="toggleSettings" class="settingsToggle">${expanded ? '收起设置' : '展开设置'}</button><div class="title">来源订单与新单设置</div>${!expanded ? `<div class="settingsSummary">${state.queue.length ? '本轮已锁定 '+state.queue.length+' 单，新名称和追投预算可在下方队列查看。' : '展开后扫描订单、编辑新名称和追投预算。'}</div>` : ''}<div style="display:${expanded ? 'block' : 'none'};clear:both"><div class="muted">先选择商品分类，每个分类有独立名称库；切换分类会载入该商品的订单名称。本轮扫描按当前分类的名称清单执行。</div><label>商品分类<select id="productCategory" ${namesEditable?'':'disabled'}>${productCategories.map(category => `<option value="${esc(category)}" ${category === state.productCategory ? 'selected' : ''}>${esc(category)}</option>`).join('')}</select></label><div class="row"><input id="newProductCategory" maxlength="30" placeholder="输入新商品名称" ${namesEditable?'':'disabled'}><button class="btn small" id="addProductCategory" ${namesEditable?'':'disabled'}>新增分类</button><button class="btn danger" id="removeProductCategory" ${namesEditable && productCategories.length > 1?'':'disabled'}>删除当前分类</button></div><div class="muted">旧版名称库已完整迁移到「${esc(LEGACY_CATEGORY)}」。新增分类后单独保存名称，不会覆盖其他商品。</div><div style="height:8px"></div><textarea id="names" placeholder="每行一个完整订单名称" ${namesEditable?'':'disabled'}>${esc(namesDraft)}</textarea><div class="row"><button class="btn" id="restoreLibraryNames" ${namesEditable?'':'disabled'}>恢复当前分类名称</button><button class="btn" id="toggleNameLibrary" ${namesEditable?'':'disabled'}>${nameLibraryOpen?'收起名称库':'管理当前分类名称库'}（${libraryCount}）</button></div><div class="row"><button class="btn" id="saveDefaultNames" ${namesEditable?'':'disabled'}>当前清单加入名称库</button><button class="btn" id="scan" ${namesEditable?'':'disabled'}>扫描订单</button>${!hourly && state.stage === 'scanning' ? '<button class="btn danger" id="cancelScan">停止扫描</button>' : ''}</div>${nameLibraryEditor}<label>最低直接成交 ROI<input id="roiMinimum" type="text" inputmode="decimal" value="${esc(state.roiMinimum)}" placeholder="例如 2.0，留空按名称扫描" ${busy || !canScan ? 'disabled' : '' }></label><div class="muted">填写后，仅查今天创建的订单。按列表顺序，每个名称只检查第一笔；第一笔必须消耗完成且直接成交 ROI 达标，后续同名订单不能替代。</div>${state.matches.length || state.scanComplete ? `<div class="muted" style="margin:8px 0">已扫描 ${state.pageCount} 页，找到 ${state.matches.length}/${names.length} 个名称</div>${batchEditor}<div class="list">${selected}</div>${!hourly && state.stage === 'ready' && selectedCount ? `<div class="hint">请核对本轮 ${selectedCount} 单的来源编号、新订单名称、追投预算、投放目标和出价。<span id="targetTotal">${totalBudget == null ? '请检查新名称、预算及目标出价' : '追投预算合计 ¥' + totalBudget.toFixed(2)}</span>。点击开始表示你已阅读并同意《微信视频号企业账号加热功能服务协议》及页面显示的《成本保障规则》（如有）；授权助手逐单核实新单金额、勾选协议并提交及支付。平台要求扫码时等待你扫码；显示“免验证提交”时直接提交付款，核对成功后继续下一单。</div>` : ''}<div class="row"><button class="btn primary" id="start" ${!namesEditable || state.stage !== 'ready' || !selectedCount ? 'disabled' : ''}>已核对并同意协议，授权本轮提交及支付</button></div>` : ''}</div>
       </div><div class="card"><div class="title">逐单队列</div>${queue || '<div class="muted">尚未选择来源订单</div>'}<div class="row"><button class="btn danger" id="pause" ${!['locating','awaiting_consent','opening','review','await_result','await_payment'].includes(state.stage) ? 'disabled' : ''}>暂停</button><button class="btn" id="reset" ${hourly ? 'disabled' : ''}>清空队列</button></div></div>
       <div class="card"><div class="title">执行记录</div><div class="log">${esc(state.logs.slice(-35).join('\n') || '尚无记录')}</div><div class="row"><button class="btn" id="copy">复制记录</button></div></div>
       </div></div>`;
@@ -1548,6 +1611,11 @@
       namesDraft = event.target.value; state.namesDraft = namesDraft;
       if (tabId) GM_setValue(STORE_KEY,state);
     });
+    shadow.getElementById('productCategory')?.addEventListener('change', event => changeProductCategory(event.target.value));
+    shadow.getElementById('addProductCategory')?.addEventListener('click', () => {
+      addProductCategory(shadow.getElementById('newProductCategory').value);
+    });
+    shadow.getElementById('removeProductCategory')?.addEventListener('click', removeProductCategory);
     shadow.getElementById('saveDefaultNames')?.addEventListener('click',addCurrentNamesToLibrary);
     shadow.getElementById('restoreLibraryNames')?.addEventListener('click',restoreLibraryNames);
     shadow.getElementById('toggleNameLibrary')?.addEventListener('click',()=>{

@@ -108,6 +108,22 @@ test('Windows resumes read-only verification after a popup interrupts an already
 });
 for(const file of sources){
  const source=fs.readFileSync(file,'utf8'),label=file.includes('orchestrator')?(file.includes('android')?'安卓总控':'Windows总控'):(file.includes('android')?'安卓独立':'Windows独立');
+ if(file==='qianchuan-live-speed-windows.user.js'||file==='qianchuan-orchestrator-stable-windows.user.js') test(label+'：接受平台省略默认直播页参数的当前地址，拒绝明确的错误参数',()=>{
+  const from=source.indexOf('function urlContext()'),to=source.indexOf('function overviewRows()',from);
+  assert.ok(from>=0&&to>from);
+  const context={URL,location:{href:''}};
+  vm.createContext(context);
+  vm.runInContext(source.slice(from,to)+'\nglobalThis.readUrlContext=urlContext;',context);
+  const base='https://qianchuan.jinritemai.com/overall-prom?aavid=1784966466243595';
+  context.location.href=base+'#?marGoal=2&uniVideoTab=2';
+  assert.deepEqual({...context.readUrlContext()},{accountId:'1784966466243595',detail:false,planId:''});
+  context.location.href=base+'&campaignType=1&uniTab=ad#?marGoal=2';
+  assert.equal(context.readUrlContext().accountId,'1784966466243595');
+  for(const params of ['campaignType=2','uniTab=product']){
+   context.location.href=base+'&'+params+'#?marGoal=2';
+   assert.throws(()=>context.readUrlContext(),/请进入千川乘方的直播计划页面/);
+  }
+ });
  const repeatedRecovery = file !== 'qianchuan-live-speed-android.user.js';
  test(label+'：推广弹窗先保存原轮次再刷新，参数及历史任务保持',()=>{
   const e=env(source);e.popup('单号单账户升级多号多账户投放，成交金额预计提升6%');

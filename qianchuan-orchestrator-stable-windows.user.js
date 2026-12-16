@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.33
+// @version      0.2.34
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -22,7 +22,7 @@
   if (window.top !== window.self || document.getElementById('qc-orchestrator-root')) return;
 
   // ======================= 流程配置（只改这里） =======================
-  // 每个千川户：直播计划 ID（步骤 1–3），商品自选计划 ID 按执行顺序排列（步骤 4–7）。
+  // 每户依次运行直播、常规商品计划、仅素材追投的商品计划（chaseOnlyProductPlanIds）。
   const FLOW = [
     {
       accountId: '1835686976036939',
@@ -41,6 +41,9 @@
       "accountId": "1839689997046217",
       "productPlanIds": [
         "1840851764337800"
+      ],
+      "chaseOnlyProductPlanIds": [
+        "1884536995811337"
       ]
     },
     {
@@ -56,11 +59,18 @@
       "productPlanIds": [
         "1832800495529143"
       ]
+    },
+    {
+      "accountId": "1883609797284937",
+      "productPlanIds": [],
+      "chaseOnlyProductPlanIds": [
+        "1883713826827459"
+      ]
     }
   ];
   // ===================================================================
 
-  const VERSION = '0.2.30';
+  const VERSION = '0.2.34';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -120,12 +130,16 @@
         steps.push({ ...live, code: pre + '2.2', kind: 'gov', action: 'live-budget', title: '直播：调控助手 高ROI追加预算' });
         steps.push({ ...live, code: pre + '3', kind: 'chase', title: '直播：追投助手 开始追投并提交' });
       }
-      acc.productPlanIds.forEach((planId, i) => {
+      const chaseOnly = acc.chaseOnlyProductPlanIds || [];
+      const products = [...new Set([...acc.productPlanIds, ...chaseOnly])];
+      products.forEach((planId, i) => {
         const p = { ...base, planId, mode: 'product' };
-        const govCode = i === 0 ? '4' : (i + 5) + '.1';
+        if (!chaseOnly.includes(planId)) {
+          const govCode = i === 0 ? '4' : (i + 5) + '.1';
+          steps.push({ ...p, code: pre + govCode, kind: 'gov', action: 'product-delete',
+            title: '商品计划 ' + planId + '：调控助手 低ROI删除' });
+        }
         const chaseCode = i === 0 ? '5' : (i + 5) + '.2';
-        steps.push({ ...p, code: pre + govCode, kind: 'gov', action: 'product-delete',
-          title: '商品计划 ' + planId + '：调控助手 低ROI删除' });
         steps.push({ ...p, code: pre + chaseCode, kind: 'chase', title: '商品计划 ' + planId + '：追投助手 开始追投并提交' });
       });
       steps.push({ ...base, code: pre + '完成', kind: 'finish', title: '完成千川户 ' + acc.accountId + '，汇总结果' });
@@ -2291,7 +2305,7 @@
         const countdown = displayNext ? durationText(displayNext - Date.now()) : '—';
         const remainingCents = run ? Math.max(0, run.capCents - (run.lastTodayCents || 0)) : null;
         shadow.innerHTML = css + `<button id="launch" class="launcher" title="点击展开，拖动调整位置" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%">调速助手</button>
-          <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.8 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
+          <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.9 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
           <div class="card"><div class="eyebrow">锁定当前直播计划</div><div class="title">${esc(lock?.planName || '尚未锁定')}</div><div class="muted">账户 ${esc(lock?.accountId || '—')} · 计划 ${esc(lock?.planId || '—')}</div>${!urlContextSafeDetail() ? `<label class="field">当前页在投计划<select id="plan-choice" ${state.busy || active ? 'disabled' : ''}><option value="">请选择计划</option>${lockedOptions}</select></label>` : '<div class="hint">当前位于直播计划详情页，可直接锁定该计划。</div>'}<div class="row"><button class="btn" id="lock" ${state.busy || active ? 'disabled' : ''}>锁定当前计划</button></div></div>
           <div class="card"><div class="eyebrow">一键调速参数</div><div class="hint">调控工具：一键调速 · 调控方式：一键起量 · 起量探索目标：直播间购买</div><div class="grid"><label class="field">单次调控总预算（元）<input id="budget" type="number" min="0.01" step="0.01" value="${esc(cfg.budget)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">调控时长（小时）<input id="hours" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.hours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">续投间隔（小时）<input id="interval" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.intervalHours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">该计划当日上限（元）<input id="cap" type="number" min="0.01" step="0.01" value="${esc(cfg.dailyCap)}" ${state.busy || active ? 'disabled' : ''}></label></div><div class="hint">上限计入当前计划今天调控列表中的全部一键调速任务，包括人工创建的任务。下一次提交会超出上限时结束本轮。</div></div>
           <div class="card"><div class="eyebrow">执行</div><div class="hint warn">每天首次启动直接按设定预算和时长创建，首轮计入当日上限。提交后核对新任务和今日预算，再按设定间隔续投。当天再次启动时先核对任务。</div><div class="row"><button class="btn primary" id="start" ${state.busy || active ? 'disabled' : ''}>启动定时调速</button><button class="btn stop" id="stop" ${run && (['scheduled', 'submitting'].includes(run.status) || (state.busy && run.takeoverCheckPending)) ? '' : 'disabled'}>停止</button></div><div class="row"><button class="btn" id="takeover" ${state.busy || state.reloading || !state.lock ? 'disabled' : ''}>本机接管并核对今日任务</button></div><div class="hint">按千川今日最新的一键起量任务恢复倒计时。接管本浏览器中同一计划的定时，其他电脑的脚本独立运行。</div>${run && run.status === 'needs_review' && !run.takeoverCheckPending ? '<div class="row"><button class="btn" id="reconcile">核对已提交任务并恢复定时（不重提）</button></div>' : ''}</div>
@@ -3955,8 +3969,12 @@
           planName: planName, planKind: livePlan ? 'live' : 'product' };
       }
 
-      function chasePlanDefaults(planId, accountId) {
-        const size = planId === '1832800495529143' ? 1 : planId === '1840851764337800' ? 2 : 0;
+      function chasePlanDefaults(planId, accountId, planKind = 'product') {
+        let size = planId === '1832800495529143' ? 1 : planId === '1840851764337800' ? 2 : 0;
+        if (planKind === 'product') {
+          if (accountId === '1839689997046217' && planId === '1884536995811337') size = 2;
+          if (accountId === '1883609797284937' && planId === '1883713826827459') size = 5;
+        }
         const groupSize = accountId === '1802095151281444' ? 3 : size;
         return { maxGroups: 20, roiGroupSize: groupSize || 10, dateGroupSize: groupSize || 20,
           tailMin: Math.min(size || 5, groupSize || 5) };
@@ -3978,7 +3996,7 @@
             state.config.mode = 'roi';
             state.config.budget = 100;
             state.config.hours = 24;
-            Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId));
+            Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId, current.planKind));
             state.config.roiThreshold = current.planKind === 'live'
               ? (LIVE_PLAN_ROI_DEFAULTS[current.planId] ?? 2)
               : 1;
@@ -6716,7 +6734,7 @@
           '</style>',
           '<button class="launcher" id="launch" title="点击展开，拖动可调整位置" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', ';top:', esc(state.launcherTop), '%">追投助手</button>',
           '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-          '<div class="head"><strong>千川素材追投助手 v0.5.3</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
+          '<div class="head"><strong>千川素材追投助手 v0.5.4</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
           '<div class="body">',
           '<div class="card"><div class="muted">锁定账户 / ', cfg.planKind === 'live' ? '推直播间计划' : '商品自选计划', '</div>',
           '<strong>', esc(cfg.accountName || '尚未锁定'), '</strong><br>',

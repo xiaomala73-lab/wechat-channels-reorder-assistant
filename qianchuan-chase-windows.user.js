@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         巨量千川素材追投助手（安全锁定版）
 // @namespace    local.qianchuan.chase
-// @version      0.5.3
+// @version      0.5.4
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js
 // @description  商品日期追投可设最终尾组最低数量；直播日期允许未审核素材；整组复核补选；提交失败限重试一次
@@ -318,8 +318,12 @@
       planName: planName, planKind: livePlan ? 'live' : 'product' };
   }
 
-  function chasePlanDefaults(planId, accountId) {
-    const size = planId === '1832800495529143' ? 1 : planId === '1840851764337800' ? 2 : 0;
+  function chasePlanDefaults(planId, accountId, planKind = 'product') {
+    let size = planId === '1832800495529143' ? 1 : planId === '1840851764337800' ? 2 : 0;
+    if (planKind === 'product') {
+      if (accountId === '1839689997046217' && planId === '1884536995811337') size = 2;
+      if (accountId === '1883609797284937' && planId === '1883713826827459') size = 5;
+    }
     const groupSize = accountId === '1802095151281444' ? 3 : size;
     return { maxGroups: 20, roiGroupSize: groupSize || 10, dateGroupSize: groupSize || 20,
       tailMin: Math.min(size || 5, groupSize || 5) };
@@ -341,7 +345,7 @@
         state.config.mode = 'roi';
         state.config.budget = 100;
         state.config.hours = 24;
-        Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId));
+        Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId, current.planKind));
         state.config.roiThreshold = current.planKind === 'live'
           ? (LIVE_PLAN_ROI_DEFAULTS[current.planId] ?? 2)
           : 1;
@@ -2953,7 +2957,7 @@
       '</style>',
       '<button class="launcher" id="launch" title="点击展开，拖动可调整位置" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', ';top:', esc(state.launcherTop), '%">追投助手</button>',
       '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-      '<div class="head"><strong>千川素材追投助手 v0.5.3</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
+      '<div class="head"><strong>千川素材追投助手 v0.5.4</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
       '<div class="body">',
       '<div class="card"><div class="muted">锁定账户 / ', cfg.planKind === 'live' ? '推直播间计划' : '商品自选计划', '</div>',
       '<strong>', esc(cfg.accountName || '尚未锁定'), '</strong><br>',

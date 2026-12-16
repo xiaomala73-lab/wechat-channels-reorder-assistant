@@ -1,8 +1,10 @@
 # 千川与视频号油猴脚本
 
-**千川总控 v0.2.33（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
+**千川总控 v0.2.34（Windows）** · [安装千川总控（单文件内置三个助手）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**千川总控 v0.2.28（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+**千川总控 v0.2.29（安卓手机和平板）** · [安装安卓版](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+
+两端总控的新一轮共 6 户、42 步。户 3 在原计划完成后追加一次商品素材追投，每组 2 条。户 6 只做商品素材追投，每组 5 条。两条新计划默认筛选 ROI ≥ 1 的素材，每组 100 元、24 小时，每个计划每轮最多 20 组。Windows 独立素材追投助手 v0.5.4 同步这些默认值。旧轮次从断点继续时沿用原步骤。
 
 总控遇到「低效计划清理通知」等无关弹窗时保存进度并刷新。推商品追投卡住时，总控显示可定位的素材 ID。手动完成或核实后，点击「确认已追投，继续下一步」。
 
@@ -14,7 +16,7 @@
 | --- | --- | --- |
 | 直播定时调速 | [v1.3.9](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.2.4](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
-| 素材追投 | [v0.5.3](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.47](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
+| 素材追投 | [v0.5.4](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.47](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.8](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
 
 | 视频号助手 | 安装与订阅 |
@@ -35,7 +37,7 @@
 
 安卓四个千川助手的面板和侧边入口会抵消网页双指缩放；横屏和竖屏各自保留拖动位置。窄屏或键盘弹出时，面板会收窄或缩短以留在可见区域。
 
-素材追投在 Windows 和安卓的计划锁定后，默认每轮最多 20 组。计划 `1832800495529143` 默认每组 1 条，计划 `1840851764337800` 默认每组 2 条，适用于 ROI 和日期模式。账户 `1802095151281444` 的独立素材追投脚本默认每组 3 条（Windows 正式入口已切换至基于 v0.5.2 的 v0.5.3），优先于计划默认值，ROI 和日期模式都适用。其他账户沿用原每组条数，预填值仍可手改。
+素材追投在 Windows 和安卓的计划锁定后，默认每轮最多 20 组。计划 `1832800495529143` 默认每组 1 条，计划 `1840851764337800` 默认每组 2 条，适用于 ROI 和日期模式。账户 `1802095151281444` 的独立素材追投脚本默认每组 3 条，优先于计划默认值，ROI 和日期模式都适用。其余未单独指定的计划沿用原每组条数，预填值仍可手改。
 
 素材追投、调控、零消耗素材清理异常暂停后，回原计划并点「继续本轮」。进度保留在原浏览器标签页，刷新后可重新锁定原计划再续跑，不在设备之间同步。追投沿用已提交组数及素材 ID；调控只处理原已确认清单中尚未完成且依然符合条件的任务；清理沿用原页、累计删除额度和 AIGC 逐条排查进度。提交结果不明时，先读平台结果：追投用「只重新核查未核清任务」，调控或清理须回原列表核实预算、删除或标签结果。没有可核实的结果时会暂停。
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.28
+// @version      0.2.29
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -22,7 +22,7 @@
   if (window.top !== window.self || document.getElementById('qc-orchestrator-root')) return;
 
   // ======================= 流程配置（只改这里） =======================
-  // 每个千川户：直播计划 ID（步骤 1–3），商品自选计划 ID 按执行顺序排列（步骤 4–7）。
+  // 每户依次运行直播、常规商品计划、仅素材追投的商品计划（chaseOnlyProductPlanIds）。
   const FLOW = [
     {
       accountId: '1835686976036939',
@@ -41,6 +41,9 @@
       "accountId": "1839689997046217",
       "productPlanIds": [
         "1840851764337800"
+      ],
+      "chaseOnlyProductPlanIds": [
+        "1884536995811337"
       ]
     },
     {
@@ -56,11 +59,18 @@
       "productPlanIds": [
         "1832800495529143"
       ]
+    },
+    {
+      "accountId": "1883609797284937",
+      "productPlanIds": [],
+      "chaseOnlyProductPlanIds": [
+        "1883713826827459"
+      ]
     }
   ];
   // ===================================================================
 
-  const VERSION = '0.2.28';
+  const VERSION = '0.2.29';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -119,12 +129,16 @@
         steps.push({ ...live, code: pre + '2.2', kind: 'gov', action: 'live-budget', title: '直播：调控助手 高ROI追加预算' });
         steps.push({ ...live, code: pre + '3', kind: 'chase', title: '直播：追投助手 开始追投并提交' });
       }
-      acc.productPlanIds.forEach((planId, i) => {
+      const chaseOnly = acc.chaseOnlyProductPlanIds || [];
+      const products = [...new Set([...acc.productPlanIds, ...chaseOnly])];
+      products.forEach((planId, i) => {
         const p = { ...base, planId, mode: 'product' };
-        const govCode = i === 0 ? '4' : (i + 5) + '.1';
+        if (!chaseOnly.includes(planId)) {
+          const govCode = i === 0 ? '4' : (i + 5) + '.1';
+          steps.push({ ...p, code: pre + govCode, kind: 'gov', action: 'product-delete',
+            title: '商品计划 ' + planId + '：调控助手 低ROI删除' });
+        }
         const chaseCode = i === 0 ? '5' : (i + 5) + '.2';
-        steps.push({ ...p, code: pre + govCode, kind: 'gov', action: 'product-delete',
-          title: '商品计划 ' + planId + '：调控助手 低ROI删除' });
         steps.push({ ...p, code: pre + chaseCode, kind: 'chase', title: '商品计划 ' + planId + '：追投助手 开始追投并提交' });
       });
       steps.push({ ...base, code: pre + '完成', kind: 'finish', title: '完成千川户 ' + acc.accountId + '，汇总结果' });
@@ -3903,8 +3917,12 @@
           planName: planName, planKind: livePlan ? 'live' : 'product' };
       }
 
-      function chasePlanDefaults(planId, accountId) {
-        const size = planId === '1832800495529143' ? 1 : planId === '1840851764337800' ? 2 : 0;
+      function chasePlanDefaults(planId, accountId, planKind = 'product') {
+        let size = planId === '1832800495529143' ? 1 : planId === '1840851764337800' ? 2 : 0;
+        if (planKind === 'product') {
+          if (accountId === '1839689997046217' && planId === '1884536995811337') size = 2;
+          if (accountId === '1883609797284937' && planId === '1883713826827459') size = 5;
+        }
         const groupSize = accountId === '1802095151281444' ? 3 : size;
         return { maxGroups: 20, roiGroupSize: groupSize || 10, dateGroupSize: groupSize || 20,
           tailMin: Math.min(size || 5, groupSize || 5) };
@@ -3926,7 +3944,7 @@
             state.config.mode = 'roi';
             state.config.budget = 100;
             state.config.hours = 24;
-            Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId));
+            Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId, current.planKind));
             state.config.roiThreshold = current.planKind === 'live'
               ? (LIVE_PLAN_ROI_DEFAULTS[current.planId] ?? 2)
               : 1;
@@ -6790,7 +6808,7 @@
           '</style>',
           '<button class="launcher" id="launch" title="点击展开，拖动可调整位置" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', ';top:', esc(state.launcherTop), '%">追投助手</button>',
           '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-          '<div class="head"><strong>千川素材追投助手 v0.5.3</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
+          '<div class="head"><strong>千川素材追投助手 v0.5.4</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
           '<div class="body">',
           '<div class="card"><div class="muted">锁定账户 / ', cfg.planKind === 'live' ? '推直播间计划' : '商品自选计划', '</div>',
           '<strong>', esc(cfg.accountName || '尚未锁定'), '</strong><br>',

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（安卓）
 // @namespace    local.qianchuan.orchestrator.android
-// @version      0.2.27
+// @version      0.2.28
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -60,7 +60,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.27';
+  const VERSION = '0.2.28';
   const RUN_KEY = 'qc-orch-android-run-v1';
   const TAB_KEY = 'qc-orch-android-tab-v1';
   const QC = 'https://qianchuan.jinritemai.com';
@@ -321,9 +321,34 @@
     return Array.from(document.querySelectorAll('[role="tab"]'))
       .find(t => visible(t) && text(t) === name && !t.closest('.ad-detail-wrapper')) || null;
   }
+  function readAndroidAccount(url) {
+    const ids = url.searchParams.getAll('aavid');
+    if (ids.length !== 1 || !/^\d+$/.test(ids[0])) throw new Error('网址中的账户 ID 无效或不唯一');
+    const accountId = ids[0];
+    const boxes = Array.from(document.querySelectorAll('.account-info-box')).filter(el => el.isConnected);
+    const shown = boxes.filter(visible);
+    // 手机布局可折叠账户栏。只在没有可见账户栏时核对折叠节点，不能仅凭网址推断账户。
+    const candidates = shown.length ? shown : boxes;
+    if (!candidates.length) throw new Error('页面账户栏尚未加载，请在原千川页面核对账户');
+    const names = new Set();
+    let matched = false;
+    for (const box of candidates) {
+      const label = text(box) || (shown.length ? '' : (box.textContent || '').trim().replace(/\s+/g, ' '));
+      if (!label && !shown.length) continue;
+      const matches = [...label.matchAll(/ID\s*[：:]\s*(\d+)/gi)];
+      if (matches.length !== 1) throw new Error('页面账户 ID 未加载完整或不唯一');
+      if (matches[0][1] !== accountId) throw new Error('网址与页面账户 ID 不一致');
+      const name = label.slice(0, matches[0].index).trim();
+      if (name) names.add(name);
+      matched = true;
+    }
+    if (!matched) throw new Error('折叠的账户栏中未找到账户 ID，请展开账户信息后继续');
+    if (names.size > 1) throw new Error('页面账户名称存在冲突');
+    return { accountId, accountName: [...names][0] || '' };
+  }
   function accountShown(accountId) {
-    const box = document.querySelector('.account-info-box');
-    return !!box && new RegExp('ID[：:]\\s*' + accountId + '(?!\\d)').test(text(box));
+    try { return readAndroidAccount(new URL(location.href)).accountId === accountId; }
+    catch (_) { return false; }
   }
   async function hardNavigate(url, label) {
     checkStop();
@@ -3829,12 +3854,9 @@
         if (url.searchParams.get('campaignType') !== '1' || url.searchParams.get('uniTab') !== 'ad') {
           throw new Error('当前不是乘方在投计划路径');
         }
-        var accountEl = unique(document.querySelectorAll('.account-info-box'), '账户信息');
-        var accountText = exactText(accountEl);
-        var accountIdMatch = accountText.match(/ID[：:]\s*(\d+)/);
-        if (!accountIdMatch) throw new Error('无法读取当前账户 ID');
-        var accountId = accountIdMatch[1];
-        var accountName = accountText.slice(0, accountText.indexOf('ID')).trim();
+        var account = readAndroidAccount(url);
+        var accountId = account.accountId;
+        var accountName = account.accountName || (state.config.accountId === accountId && state.config.accountName) || '';
         var drawer = unique(document.querySelectorAll('.ad-detail-wrapper'), '计划详情抽屉');
         var topLines = (drawer.innerText || '').split('\n').map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 12);
         var planName = livePlan ? topLines[2] : topLines[0] || '';
@@ -6017,10 +6039,7 @@
             url.searchParams.get('campaignType') !== '1' || url.searchParams.get('uniTab') !== 'ad') {
           throw new Error('批量入口仅在“乘方→直播→在投计划”总览页使用');
         }
-        var accountText = exactText(unique(document.querySelectorAll('.account-info-box'), '账户信息'));
-        var match = accountText.match(/ID[：:]\s*(\d+)/);
-        if (!match || url.searchParams.get('aavid') !== match[1]) throw new Error('直播总览账户 ID 无法核对');
-        return { accountId: match[1], accountName: accountText.slice(0, accountText.indexOf('ID')).trim() };
+        return readAndroidAccount(url);
       }
 
       async function scanLivePlans() {
@@ -7123,7 +7142,7 @@
           if (args.accountId !== target.accountId || args.planId !== target.planId) throw new Error('追投页面账户或计划不符');
           if (state.busy) throw new Error('追投助手正在执行，不能锁定');
           await captureCurrent();
-          if (!state.config.accountId || (args.planId && state.config.planId !== String(args.planId))) {
+          if (state.phase.startsWith('锁定失败') || state.config.accountId !== args.accountId || state.config.planId !== args.planId) {
             throw new Error(state.phase || '锁定失败');
           }
           return { planId: state.config.planId, planKind: state.config.planKind };
@@ -7444,6 +7463,8 @@
     await detailTab('creative', '素材');
     await detailRadio('视频');
     await clearPopups();
+    await waitFor(() => readAndroidAccount(new URL(location.href)).accountId === step.accountId,
+      '追投素材页核对账户 ' + step.accountId, 10000);
   }
 
   async function speedResult(st, target) {

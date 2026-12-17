@@ -67,7 +67,7 @@ function environment(disk = new Map(), now = 1000, tab = 'tab') {
     paidDetail = () => false;
     paymentPrompt = () => controls.label === '提交';
     globalThis.api = {
-      state, enableHourly, stopHourly, tick, hourlySchedule, submitReviewedOrder,
+      state, enableHourly, stopHourly, tick, hourlySchedule, applyHourlyInterval, submitReviewedOrder,
       finishCurrent, clickReviewedOrder, hourlySourceIds, updateHourlyTiming
     };
   `, context);
@@ -98,6 +98,87 @@ test('starts immediately with the requested defaults and restores the hourly dea
   await Promise.all([e.api.tick(), e.api.tick()]);
   assert.equal(e.controls.scans, 1);
   assert.equal(e.api.hourlySchedule().nextAt, 1000 + 2 * hour);
+});
+
+test('custom minutes control countdown, refresh, and subsequent scans', async () => {
+  let e = environment();
+  e.controls.rows = [];
+  e.api.state.hourlySettings.intervalMinutes = '90';
+  await e.api.enableHourly();
+  e.api.updateHourlyTiming();
+  assert.equal(e.controls.scans, 1);
+  assert.equal(e.clock.textContent, '01:30:00');
+  const deadline = 1000 + 90 * 60000;
+  e = environment(e.disk, deadline - 1);
+  e.controls.rows = [];
+  await e.api.tick();
+  assert.equal(e.controls.scans, 0);
+  e.controls.now++;
+  await Promise.all([e.api.tick(), e.api.tick()]);
+  assert.equal(e.controls.scans, 1);
+  assert.equal(e.api.hourlySchedule().nextAt, deadline + 90 * 60000);
+});
+
+test('applying minutes restarts the countdown without another scan or a queue change', async () => {
+  const e = environment();
+  await e.api.enableHourly();
+  const before = e.api.hourlySchedule();
+  const queue = structuredClone(e.api.state.queue);
+  e.controls.now += 7 * 60000;
+  await e.api.applyHourlyInterval(before.id, '15');
+  const nextAt = e.controls.now + 15 * 60000;
+  assert.deepEqual({...e.api.hourlySchedule()}, {...before, intervalMinutes:15, nextAt});
+  assert.deepEqual(structuredClone(e.api.state.queue), queue);
+  assert.equal(e.controls.scans, 1);
+  assert.equal(e.controls.clicks, 0);
+  const refreshed = environment(e.disk, e.controls.now + 1000);
+  refreshed.api.updateHourlyTiming();
+  assert.equal(refreshed.clock.textContent, '00:14:59');
+  refreshed.api.stopHourly();
+  assert.equal(refreshed.api.state.hourlySettings.intervalMinutes, 15);
+  await refreshed.api.applyHourlyInterval(before.id, '5');
+  assert.equal(refreshed.api.hourlySchedule(), null);
+});
+
+test('invalid intervals and stale or switched accounts cannot change a schedule', async () => {
+  const e = environment();
+  const invalid = ['', '0', '-5', '1.5', '1441', 'NaN', 'Infinity'];
+  for (const value of invalid) {
+    e.api.state.hourlySettings.intervalMinutes = value;
+    await e.api.enableHourly();
+    assert.equal(e.api.hourlySchedule(), null);
+  }
+  assert.equal(e.controls.scans, 0);
+  e.api.state.hourlySettings.intervalMinutes = '1';
+  await e.api.enableHourly();
+  const before = e.api.hourlySchedule();
+  assert.equal(before.nextAt, 61000);
+  for (const value of invalid) await e.api.applyHourlyInterval(before.id, value);
+  await e.api.applyHourlyInterval('stale', '30');
+  e.controls.account = '账户乙';
+  await e.api.applyHourlyInterval(before.id, '30');
+  assert.deepEqual(e.api.hourlySchedule(), before);
+  e.controls.account = '账户甲';
+  await e.api.applyHourlyInterval(before.id, '1440');
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '24:00:00');
+});
+
+test('a v0.2.21 schedule keeps its deadline and continues every 60 minutes', async () => {
+  const e = environment();
+  e.controls.rows = [];
+  await e.api.enableHourly();
+  const old = e.disk.get('tab:hourly');
+  delete old.intervalMinutes;
+  old.nextAt = 12000;
+  const restored = environment(e.disk, 10000);
+  restored.controls.rows = [];
+  restored.api.updateHourlyTiming();
+  assert.equal(restored.clock.textContent, '00:00:02');
+  restored.controls.now = 12000;
+  await restored.api.tick();
+  assert.equal(restored.controls.scans, 1);
+  assert.equal(restored.api.hourlySchedule().nextAt, 12000 + hour);
 });
 
 test('empty scan does not enqueue, and a stopped schedule stays off after refresh', async () => {

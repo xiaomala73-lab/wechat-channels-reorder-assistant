@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         巨量千川零消耗素材清理助手
 // @namespace    local.qianchuan.empty-cost-cleaner
-// @version      1.1.9
+// @version      1.1.10
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-zero-cost-cleaner-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-zero-cost-cleaner-windows.user.js
 // @description  自选投放视频清理；末页保留一条；AIGC警告临时逐条排查，补标成功立即恢复批量删除
@@ -812,12 +812,18 @@
   host.id = ROOT_ID;
   host.style.cssText = 'position:fixed;z-index:2147483646;inset:0;pointer-events:none';
   document.documentElement.appendChild(host);
+  // Keep launcher geometry at the same on-screen size when the browser zoom changes.
+  const updateLauncherScale = () => {
+    host.style.setProperty('--qc-launcher-scale', 1 / window.devicePixelRatio);
+  };
+  updateLauncherScale();
+  window.addEventListener('resize', updateLauncherScale);
   const shadow = host.attachShadow({mode:'open'});
   const css = `<style>
     :host{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f}
     *{box-sizing:border-box}button,input{font:inherit}button{cursor:pointer;transition:background .16s,border-color .16s,box-shadow .16s}button:disabled{opacity:.48;cursor:not-allowed}
-    .launcher{pointer-events:auto;position:fixed;right:0;z-index:2147483645;width:34px;min-height:116px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.38);border-right:0;border-radius:13px 0 0 13px;padding:11px 7px;box-shadow:0 6px 20px rgba(0,72,158,.22);font-size:12px;font-weight:600;cursor:pointer;user-select:none;backdrop-filter:blur(12px)}
-    .launcher:hover{background:#0066d6;width:38px}
+    .launcher{pointer-events:auto;position:fixed;right:0;top:352px;zoom:var(--qc-launcher-scale,1);z-index:2147483645;width:34px;height:84px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.38);border-right:0;border-radius:13px 0 0 13px;padding:6px;box-shadow:0 6px 20px rgba(0,72,158,.22);font-size:12px;font-weight:600;cursor:pointer;user-select:none;backdrop-filter:blur(12px)}
+    .launcher:hover{background:#0066d6}
     .panel{pointer-events:auto;position:fixed;right:12px;top:12px;width:min(380px,calc(100vw - 24px));height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:rgba(250,251,253,.97);border:1px solid rgba(200,208,220,.7);border-radius:18px;box-shadow:0 18px 48px rgba(28,41,62,.2),0 2px 8px rgba(28,41,62,.08);backdrop-filter:blur(18px);font-size:13px;line-height:1.5}
     .head{flex:none;display:flex;align-items:center;justify-content:space-between;min-height:58px;padding:12px 14px 12px 18px;color:#1d1d1f;background:rgba(255,255,255,.92);border-bottom:1px solid #e5e9ef}.head strong{font-size:15px;letter-spacing:.2px;font-weight:700}.head strong:before{content:"";display:inline-block;width:9px;height:9px;margin-right:9px;border-radius:50%;background:#007aff;box-shadow:0 0 0 4px #eaf3ff;vertical-align:1px}.head small{display:block;margin:3px 0 0 18px;color:#7c8595;font-size:11px;font-weight:400}.head button{width:30px;height:30px;display:grid;place-items:center;color:#596272;background:#f0f2f5;border:0;border-radius:50%;font-size:21px;line-height:1}.head button:hover{background:#e3e7ed;color:#1d1d1f}
     .body{min-height:0;flex:1;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 18px;scrollbar-color:#c8d0db transparent;scrollbar-width:thin}.card{background:#fff;border:1px solid #e5e9ef;border-radius:13px;padding:11px 12px;margin-bottom:12px;line-height:1.55;overflow-wrap:anywhere;box-shadow:0 1px 3px rgba(24,44,72,.035)}.eyebrow{font-size:12px;font-weight:700;letter-spacing:.4px;color:#596273;margin-bottom:7px}.title{font-weight:700;overflow-wrap:anywhere}.muted{font-size:12px;color:#7c8595}.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.field{display:block;min-width:0;margin:5px 0;color:#505b6d;font-size:12px}.field input{display:block;width:100%;min-height:37px;margin-top:5px;border:1px solid #d6dde7;border-radius:10px;padding:8px 10px;background:#fff;color:#1d1d1f;font-size:13px;outline:none}.field input:focus{border-color:#007aff;box-shadow:0 0 0 3px rgba(0,122,255,.12)}
@@ -831,8 +837,8 @@
     const live = lock ? lock.planKind === 'live' : location.pathname === '/overall-prom/detail' && location.hash.includes('marGoal=2');
     const planLabel = live ? '直播在投计划' : '商品在投计划';
     const sourceLabel = live ? '视频类型为自选投放视频' : '素材类型为自选投放素材';
-    shadow.innerHTML = css + `<button class="launcher" id="launch" title="点击展开" aria-label="展开千川零消耗素材清理助手" style="display:${state.panelOpen?'none':'block'};top:475px">清理助手</button>
-      <div class="panel" style="display:${state.panelOpen?'flex':'none'}"><div class="head"><div><strong>千川零消耗素材清理助手</strong><small>v1.1.9 · ${planLabel} · 自选投放视频</small></div><button id="close" title="最小化" aria-label="最小化助手">−</button></div><div class="body">
+    shadow.innerHTML = css + `<button class="launcher" id="launch" title="点击展开" aria-label="展开千川零消耗素材清理助手" style="display:${state.panelOpen?'none':'block'}">清理助手</button>
+      <div class="panel" style="display:${state.panelOpen?'flex':'none'}"><div class="head"><div><strong>千川零消耗素材清理助手</strong><small>v1.1.10 · ${planLabel} · 自选投放视频</small></div><button id="close" title="最小化" aria-label="最小化助手">−</button></div><div class="body">
       <div class="card"><div class="eyebrow">锁定账户 / 当前计划</div><div class="title">${lock?escapeHTML(lock.accountName):'尚未锁定'}</div><div class="muted">${lock?escapeHTML(lock.accountId):''}</div><div class="title" style="margin-top:6px">${lock?escapeHTML(lock.planName):'请先打开素材页'}</div><div class="muted">${lock?escapeHTML(lock.planId):''}</div><div class="row"><button class="btn" id="lock" ${state.busy?'disabled':''}>锁定当前计划</button></div></div>
       <div class="card"><div class="eyebrow">筛选条件</div><div class="grid"><label class="field">创建日期严格早于<input id="cutoff" type="date" value="${escapeHTML(cfg.cutoff)}" ${state.busy?'disabled':''}></label><label class="field">最多删除条数<input id="quota" type="number" min="1" max="${MAX_QUOTA}" step="1" value="${escapeHTML(cfg.quota)}" ${state.busy?'disabled':''}></label></div><div class="hint">${live?'直播素材→视频页筛选“视频类型：自选投放视频”':'商品素材页筛选“素材类型：自选投放”'}，20 条/页；按<strong>综合成本(元)降序</strong>从末页往前检查。仅删成本为空（-、--、暂无数据或空白）、日期早于截止日、且无 AIGC跑量 标签的素材。</div></div>
       <div class="card"><div class="eyebrow">执行</div><div class="hint warn">先演练查看末页候选。末页全部合格时保留最后一条，避免删除后空页；其余合格素材优先整批处理。出现 AIGC 警告则取消本批，逐条排查；找到并补标 AIGC 素材后恢复批量删除，再遇警告才重新排查。提示不明确或删除结果未确认时立即停止，不重复提交。</div><div class="row"><button class="btn" id="preview" ${state.busy?'disabled':''}>检查末页</button><button class="btn primary" id="start" ${state.busy || cleanerCheckpoint()?'disabled':''}>开始清理</button><button class="btn stop" id="stop" ${state.busy?'':'disabled'}>停止</button></div>${cleanerCheckpoint() ? `<div class="row"><button class="btn primary" id="resume" ${state.busy?'disabled':''}>继续本轮</button><button class="btn" id="close-run" ${state.busy?'disabled':''}>结束本轮</button></div>` : ''}</div>

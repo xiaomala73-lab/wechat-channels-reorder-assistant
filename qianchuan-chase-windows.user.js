@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         巨量千川素材追投助手（安全锁定版）
 // @namespace    local.qianchuan.chase
-// @version      0.4.45
+// @version      0.4.46
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-windows.user.js
 // @description  商品日期追投可设最终尾组最低数量；直播日期允许未审核素材；整组复核补选；提交失败限重试一次
@@ -22,7 +22,6 @@
   var BATCH_KEY = 'qc-chase-helper-live-batch-v1';
   var REFRESH_KEY = 'qc-chase-helper-refresh-v1';
   var REFRESH_TAB_KEY = 'qc-chase-helper-refresh-tab-v1';
-  var LAUNCHER_TOP_KEY = 'qc-chase-helper-launcher-top-v1';
   var MAX_PRODUCT_GROUPS = 20;
   var MAX_LIVE_GROUPS = 40;
   var MIN_BUDGET = 100;
@@ -73,11 +72,8 @@
     resumeRun: null,
     open: false,
     panelScrollTop: 0,
-    launcherTop: 42,
     lastConfirmedRefreshAt: 0
   };
-  var savedLauncherTop = Number(GM_getValue(LAUNCHER_TOP_KEY, 42));
-  if (Number.isFinite(savedLauncherTop)) state.launcherTop = Math.max(12, Math.min(88, savedLauncherTop));
   var journal = GM_getValue(STORAGE_KEY, { runs: [] });
   if (!journal || !Array.isArray(journal.runs)) journal = { runs: [] };
   var savedBatch = GM_getValue(BATCH_KEY, null);
@@ -2917,7 +2913,13 @@
 
   var host = document.createElement('div');
   host.id = 'qc-chase-helper-root';
-  document.body.appendChild(host);
+  document.documentElement.appendChild(host);
+  // Keep launcher geometry at the same on-screen size when the browser zoom changes.
+  const updateLauncherScale = () => {
+    host.style.setProperty('--qc-launcher-scale', 1 / window.devicePixelRatio);
+  };
+  updateLauncherScale();
+  window.addEventListener('resize', updateLauncherScale);
   var shadow = host.attachShadow({ mode: 'open' });
 
   function render() {
@@ -2933,8 +2935,8 @@
       '<style>',
       ':host{all:initial;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f}',
       '*{box-sizing:border-box}',
-      '.launcher{position:fixed;right:0;z-index:2147483645;width:34px;min-height:116px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.38);border-right:0;border-radius:13px 0 0 13px;padding:11px 7px;box-shadow:0 6px 20px rgba(0,72,158,.22);font-size:12px;font-weight:600;cursor:grab;touch-action:none;user-select:none;backdrop-filter:blur(12px)}',
-      '.launcher:hover{background:#0066d6;width:38px}',
+      '.launcher{position:fixed;right:0;top:260px;zoom:var(--qc-launcher-scale,1);z-index:2147483645;width:34px;height:84px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.38);border-right:0;border-radius:13px 0 0 13px;padding:6px;box-shadow:0 6px 20px rgba(0,72,158,.22);font-size:12px;font-weight:600;cursor:pointer;user-select:none;backdrop-filter:blur(12px)}',
+      '.launcher:hover{background:#0066d6}',
       '.panel{position:fixed;right:12px;top:12px;width:min(380px,calc(100vw - 24px));height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:hidden;flex-direction:column;z-index:2147483646;background:rgba(250,251,253,.97);border:1px solid rgba(200,208,220,.7);border-radius:18px;box-shadow:0 18px 48px rgba(28,41,62,.2),0 2px 8px rgba(28,41,62,.08);backdrop-filter:blur(18px);font-size:13px}',
       '.head{flex:none;display:flex;align-items:center;justify-content:space-between;min-height:58px;padding:12px 14px 12px 18px;color:#1d1d1f;background:rgba(255,255,255,.92);border-bottom:1px solid #e5e9ef}',
       '.head strong{font-size:15px;letter-spacing:.2px;font-weight:700}.head strong:before{content:"";display:inline-block;width:9px;height:9px;margin-right:9px;border-radius:50%;background:#007aff;box-shadow:0 0 0 4px #eaf3ff;vertical-align:1px}',
@@ -2953,9 +2955,9 @@
       '.report{white-space:pre-wrap;background:#fff;border:1px solid #e5e9ef;border-radius:11px;padding:10px;max-height:190px;overflow:auto;line-height:1.5}',
       '.small{font-size:11px;line-height:1.48;color:#697386}.warn{color:#a14b0c}',
       '</style>',
-      '<button class="launcher" id="launch" title="点击展开，拖动可调整位置" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', ';top:', esc(state.launcherTop), '%">追投助手</button>',
+      '<button class="launcher" id="launch" title="点击展开" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', '">追投助手</button>',
       '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-      '<div class="head"><strong>千川素材追投助手 v0.4.45</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
+      '<div class="head"><strong>千川素材追投助手 v0.4.46</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
       '<div class="body">',
       '<div class="card"><div class="muted">锁定账户 / ', cfg.planKind === 'live' ? '推直播间计划' : '商品自选计划', '</div>',
       '<strong>', esc(cfg.accountName || '尚未锁定'), '</strong><br>',
@@ -3046,29 +3048,7 @@
     var newBody = shadow.querySelector('.body');
     if (newBody) newBody.scrollTop = bodyScrollTop;
     var launcher = shadow.getElementById('launch');
-    var dragStart = null;
-    var suppressLaunchClick = false;
-    launcher.onpointerdown = function (event) {
-      dragStart = { y: event.clientY, top: launcher.getBoundingClientRect().top };
-      launcher.setPointerCapture(event.pointerId);
-    };
-    launcher.onpointermove = function (event) {
-      if (!dragStart) return;
-      if (Math.abs(event.clientY - dragStart.y) > 5) suppressLaunchClick = true;
-      if (!suppressLaunchClick) return;
-      var top = Math.max(12, Math.min(window.innerHeight - launcher.offsetHeight - 12,
-        dragStart.top + event.clientY - dragStart.y));
-      launcher.style.top = top + 'px';
-      state.launcherTop = top / window.innerHeight * 100;
-    };
-    launcher.onpointerup = function () {
-      if (suppressLaunchClick) GM_setValue(LAUNCHER_TOP_KEY, state.launcherTop);
-      dragStart = null;
-      setTimeout(function () { suppressLaunchClick = false; }, 0);
-    };
-    launcher.onpointercancel = function () { dragStart = null; suppressLaunchClick = false; };
     launcher.onclick = function () {
-      if (suppressLaunchClick) return;
       state.open = true;
       render();
     };

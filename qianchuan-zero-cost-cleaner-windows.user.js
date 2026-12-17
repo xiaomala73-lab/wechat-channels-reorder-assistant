@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         巨量千川零消耗素材清理助手
 // @namespace    local.qianchuan.empty-cost-cleaner
-// @version      1.1.8
+// @version      1.1.10
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-windows.user.js
 // @description  自选投放视频清理；末页保留一条；AIGC警告临时逐条排查，补标成功立即恢复批量删除
@@ -21,7 +21,6 @@
 
   const SAVED_KEY = 'qc-empty-cost-cleaner-config-v1';
   const LOG_KEY = 'qc-empty-cost-cleaner-last-report-v1';
-  const LAUNCHER_TOP_KEY = 'qc-empty-cost-cleaner-launcher-top-v1';
   const SOURCE = '自选投放';
   const SORT = '综合成本(元)';
   const PAGE_SIZE = 20;
@@ -34,8 +33,7 @@
     lock: null, busy: false, stop: false, phase: '请锁定当前商品或直播计划',
     logs: [], deleted: [], tagged: [], skipped: [], failed: [], protectedTailIds: [],
     lastReport: GM_getValue(LOG_KEY, ''), panelOpen: false, panelScroll: 0,
-    viewport: null, pendingApproval: null,
-    launcherTop: Math.max(12, Math.min(88, Number(GM_getValue(LAUNCHER_TOP_KEY, 70)) || 70))
+    viewport: null, pendingApproval: null
   };
 
   function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -814,12 +812,18 @@
   host.id = ROOT_ID;
   host.style.cssText = 'position:fixed;z-index:2147483646;inset:0;pointer-events:none';
   document.documentElement.appendChild(host);
+  // Keep launcher geometry at the same on-screen size when the browser zoom changes.
+  const updateLauncherScale = () => {
+    host.style.setProperty('--qc-launcher-scale', 1 / window.devicePixelRatio);
+  };
+  updateLauncherScale();
+  window.addEventListener('resize', updateLauncherScale);
   const shadow = host.attachShadow({mode:'open'});
   const css = `<style>
     :host{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f}
     *{box-sizing:border-box}button,input{font:inherit}button{cursor:pointer;transition:background .16s,border-color .16s,box-shadow .16s}button:disabled{opacity:.48;cursor:not-allowed}
-    .launcher{pointer-events:auto;position:fixed;right:0;z-index:2147483645;width:34px;min-height:116px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.38);border-right:0;border-radius:13px 0 0 13px;padding:11px 7px;box-shadow:0 6px 20px rgba(0,72,158,.22);font-size:12px;font-weight:600;cursor:grab;touch-action:none;user-select:none;backdrop-filter:blur(12px)}
-    .launcher:hover{background:#0066d6;width:38px}
+    .launcher{pointer-events:auto;position:fixed;right:0;top:352px;zoom:var(--qc-launcher-scale,1);z-index:2147483645;width:34px;height:84px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.38);border-right:0;border-radius:13px 0 0 13px;padding:6px;box-shadow:0 6px 20px rgba(0,72,158,.22);font-size:12px;font-weight:600;cursor:pointer;user-select:none;backdrop-filter:blur(12px)}
+    .launcher:hover{background:#0066d6}
     .panel{pointer-events:auto;position:fixed;right:12px;top:12px;width:min(380px,calc(100vw - 24px));height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:rgba(250,251,253,.97);border:1px solid rgba(200,208,220,.7);border-radius:18px;box-shadow:0 18px 48px rgba(28,41,62,.2),0 2px 8px rgba(28,41,62,.08);backdrop-filter:blur(18px);font-size:13px;line-height:1.5}
     .head{flex:none;display:flex;align-items:center;justify-content:space-between;min-height:58px;padding:12px 14px 12px 18px;color:#1d1d1f;background:rgba(255,255,255,.92);border-bottom:1px solid #e5e9ef}.head strong{font-size:15px;letter-spacing:.2px;font-weight:700}.head strong:before{content:"";display:inline-block;width:9px;height:9px;margin-right:9px;border-radius:50%;background:#007aff;box-shadow:0 0 0 4px #eaf3ff;vertical-align:1px}.head small{display:block;margin:3px 0 0 18px;color:#7c8595;font-size:11px;font-weight:400}.head button{width:30px;height:30px;display:grid;place-items:center;color:#596272;background:#f0f2f5;border:0;border-radius:50%;font-size:21px;line-height:1}.head button:hover{background:#e3e7ed;color:#1d1d1f}
     .body{min-height:0;flex:1;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 18px;scrollbar-color:#c8d0db transparent;scrollbar-width:thin}.card{background:#fff;border:1px solid #e5e9ef;border-radius:13px;padding:11px 12px;margin-bottom:12px;line-height:1.55;overflow-wrap:anywhere;box-shadow:0 1px 3px rgba(24,44,72,.035)}.eyebrow{font-size:12px;font-weight:700;letter-spacing:.4px;color:#596273;margin-bottom:7px}.title{font-weight:700;overflow-wrap:anywhere}.muted{font-size:12px;color:#7c8595}.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.field{display:block;min-width:0;margin:5px 0;color:#505b6d;font-size:12px}.field input{display:block;width:100%;min-height:37px;margin-top:5px;border:1px solid #d6dde7;border-radius:10px;padding:8px 10px;background:#fff;color:#1d1d1f;font-size:13px;outline:none}.field input:focus{border-color:#007aff;box-shadow:0 0 0 3px rgba(0,122,255,.12)}
@@ -833,8 +837,8 @@
     const live = lock ? lock.planKind === 'live' : location.pathname === '/overall-prom/detail' && location.hash.includes('marGoal=2');
     const planLabel = live ? '直播在投计划' : '商品在投计划';
     const sourceLabel = live ? '视频类型为自选投放视频' : '素材类型为自选投放素材';
-    shadow.innerHTML = css + `<button class="launcher" id="launch" title="点击展开，拖动调整位置" aria-label="展开千川零消耗素材清理助手" style="display:${state.panelOpen?'none':'block'};top:${escapeHTML(state.launcherTop)}%">清理助手</button>
-      <div class="panel" style="display:${state.panelOpen?'flex':'none'}"><div class="head"><div><strong>千川零消耗素材清理助手</strong><small>v1.1.8 · ${planLabel} · 自选投放视频</small></div><button id="close" title="最小化" aria-label="最小化助手">−</button></div><div class="body">
+    shadow.innerHTML = css + `<button class="launcher" id="launch" title="点击展开" aria-label="展开千川零消耗素材清理助手" style="display:${state.panelOpen?'none':'block'}">清理助手</button>
+      <div class="panel" style="display:${state.panelOpen?'flex':'none'}"><div class="head"><div><strong>千川零消耗素材清理助手</strong><small>v1.1.10 · ${planLabel} · 自选投放视频</small></div><button id="close" title="最小化" aria-label="最小化助手">−</button></div><div class="body">
       <div class="card"><div class="eyebrow">锁定账户 / 当前计划</div><div class="title">${lock?escapeHTML(lock.accountName):'尚未锁定'}</div><div class="muted">${lock?escapeHTML(lock.accountId):''}</div><div class="title" style="margin-top:6px">${lock?escapeHTML(lock.planName):'请先打开素材页'}</div><div class="muted">${lock?escapeHTML(lock.planId):''}</div><div class="row"><button class="btn" id="lock" ${state.busy?'disabled':''}>锁定当前计划</button></div></div>
       <div class="card"><div class="eyebrow">筛选条件</div><div class="grid"><label class="field">创建日期严格早于<input id="cutoff" type="date" value="${escapeHTML(cfg.cutoff)}" ${state.busy?'disabled':''}></label><label class="field">最多删除条数<input id="quota" type="number" min="1" max="${MAX_QUOTA}" step="1" value="${escapeHTML(cfg.quota)}" ${state.busy?'disabled':''}></label></div><div class="hint">${live?'直播素材→视频页筛选“视频类型：自选投放视频”':'商品素材页筛选“素材类型：自选投放”'}，20 条/页；按<strong>综合成本(元)降序</strong>从末页往前检查。仅删成本为空（-、--、暂无数据或空白）、日期早于截止日、且无 AIGC跑量 标签的素材。</div></div>
       <div class="card"><div class="eyebrow">执行</div><div class="hint warn">先演练查看末页候选。末页全部合格时保留最后一条，避免删除后空页；其余合格素材优先整批处理。出现 AIGC 警告则取消本批，逐条排查；找到并补标 AIGC 素材后恢复批量删除，再遇警告才重新排查。提示不明确或删除结果未确认时立即停止，不重复提交。</div><div class="row"><button class="btn" id="preview" ${state.busy?'disabled':''}>检查末页</button><button class="btn primary" id="start" ${state.busy || cleanerCheckpoint()?'disabled':''}>开始清理</button><button class="btn stop" id="stop" ${state.busy?'':'disabled'}>停止</button></div>${cleanerCheckpoint() ? `<div class="row"><button class="btn primary" id="resume" ${state.busy?'disabled':''}>继续本轮</button><button class="btn" id="close-run" ${state.busy?'disabled':''}>结束本轮</button></div>` : ''}</div>
@@ -843,26 +847,7 @@
       <div class="card"><div class="eyebrow">结果报告</div><div class="report">${escapeHTML(state.lastReport||'执行后生成报告')}</div><div class="row"><button class="btn" id="copy">复制报告</button></div></div>
       </div>${state.pendingApproval ? `<div class="confirm-layer" role="dialog" aria-modal="true" aria-label="确认开始清理"><div class="confirm-box"><div class="confirm-icon">!</div><div class="confirm-title">确认开始清理</div><div class="confirm-detail">将按当前条件在锁定的${planLabel}中执行删除。请核对对象和数量；关闭此确认区不会启动任务。</div><div class="confirm-summary"><strong>${escapeHTML(lock?.accountName || '')}</strong><br>${escapeHTML(lock?.planName || '')}（${escapeHTML(lock?.planId || '')}）<br>创建日期早于 <strong>${escapeHTML(cfg.cutoff)}</strong><br>最多删除 <strong>${escapeHTML(cfg.quota)}</strong> 条；仅处理综合成本为空、无 AIGC跑量 标签且${sourceLabel}的素材。</div><div class="row"><button class="btn" id="approval-cancel">取消</button><button class="btn primary" id="approval-confirm">确认开始清理</button></div></div></div>` : ''}</div>`;
     const launcher = shadow.querySelector('#launch');
-    let dragStart = null, suppressLaunchClick = false;
-    launcher.onpointerdown = event => {
-      dragStart = { y: event.clientY, top: launcher.getBoundingClientRect().top };
-      launcher.setPointerCapture(event.pointerId);
-    };
-    launcher.onpointermove = event => {
-      if (!dragStart) return;
-      if (Math.abs(event.clientY - dragStart.y) > 5) suppressLaunchClick = true;
-      if (!suppressLaunchClick) return;
-      const top = Math.max(12, Math.min(innerHeight - launcher.offsetHeight - 12, dragStart.top + event.clientY - dragStart.y));
-      launcher.style.top = top + 'px';
-      state.launcherTop = top / innerHeight * 100;
-    };
-    launcher.onpointerup = () => {
-      if (suppressLaunchClick) GM_setValue(LAUNCHER_TOP_KEY, state.launcherTop);
-      dragStart = null;
-      setTimeout(() => { suppressLaunchClick = false; }, 0);
-    };
-    launcher.onpointercancel = () => { dragStart = null; suppressLaunchClick = false; };
-    launcher.onclick = () => { if (!suppressLaunchClick) { state.panelOpen = true; render(); } };
+    launcher.onclick = () => { state.panelOpen = true; render(); };
     shadow.querySelector('#close').onclick = () => {
       if (state.pendingApproval) closeRunApproval(false);
       state.panelOpen = false;

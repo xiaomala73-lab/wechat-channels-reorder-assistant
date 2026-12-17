@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川直播定时一键调速助手
 // @namespace    local.qianchuan.live-speed-scheduler
-// @version      1.3.6
+// @version      1.3.7
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js
 // @description  当前直播计划定时调速；提交后容忍后台页面延迟，自动多次核对已建任务，禁止重复提交
@@ -30,7 +30,6 @@
   const LEGACY_LOG_KEY = 'qc-live-speed-scheduler-report-v1';
   const TAB_KEY = 'qc-live-speed-scheduler-tab-v1';
   const PLAN_KEY_PREFIX = 'qc-live-speed-scheduler-plan-v2-';
-  const LAUNCHER_KEY = 'qc-live-speed-scheduler-launcher-top-v1';
   const TICK_MS = 5000;
   const LATE_MS = 5 * 60 * 1000;
   const MAX_SCAN_PAGES = 100;
@@ -102,8 +101,7 @@
   const state = {
     open: false, busy: false, reloading: false, stopAfterSubmit: false, stopRequested: false, phase: '请锁定当前直播计划',
     lock: null, run: initialRun, rows: [], selectedId: '',
-    logs: [], report: initialReport, panelScroll: 0,
-    launcherTop: Math.max(12, Math.min(88, Number(GM_getValue(LAUNCHER_KEY, 66)) || 66))
+    logs: [], report: initialReport, panelScroll: 0
   };
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, c =>
@@ -1350,10 +1348,16 @@
 
   host.style.cssText = 'position:fixed;z-index:2147483646;inset:0;pointer-events:none';
   host.textContent = '';
+  // Keep launcher geometry at the same on-screen size when the browser zoom changes.
+  const updateLauncherScale = () => {
+    host.style.setProperty('--qc-launcher-scale', 1 / window.devicePixelRatio);
+  };
+  updateLauncherScale();
+  window.addEventListener('resize', updateLauncherScale);
   const shadow = host.attachShadow({ mode: 'open' });
   const css = `<style>
     :host{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f}*{box-sizing:border-box}button,input,select{font:inherit}button{cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}
-    .launcher{pointer-events:auto;position:fixed;right:0;z-index:2147483645;width:34px;min-height:118px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.4);border-right:0;border-radius:13px 0 0 13px;padding:11px 7px;box-shadow:0 6px 20px rgba(0,72,158,.23);font-size:12px;font-weight:600;cursor:grab;touch-action:none;user-select:none;backdrop-filter:blur(12px)}
+    .launcher{pointer-events:auto;position:fixed;right:0;top:76px;zoom:var(--qc-launcher-scale,1);z-index:2147483645;width:34px;height:84px;writing-mode:vertical-rl;letter-spacing:2px;background:rgba(0,122,255,.95);color:#fff;border:1px solid rgba(255,255,255,.4);border-right:0;border-radius:13px 0 0 13px;padding:6px;box-shadow:0 6px 20px rgba(0,72,158,.23);font-size:12px;font-weight:600;cursor:pointer;user-select:none;backdrop-filter:blur(12px)}
     .panel{pointer-events:auto;position:fixed;right:12px;top:12px;width:min(390px,calc(100vw - 24px));height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:rgba(250,251,253,.97);border:1px solid rgba(200,208,220,.7);border-radius:18px;box-shadow:0 18px 48px rgba(28,41,62,.2),0 2px 8px rgba(28,41,62,.08);backdrop-filter:blur(18px);font-size:13px;line-height:1.5}
     .head{flex:none;display:flex;align-items:center;justify-content:space-between;min-height:58px;padding:12px 14px 12px 18px;background:rgba(255,255,255,.92);border-bottom:1px solid #e5e9ef}.head strong{font-size:15px}.head strong:before{content:"";display:inline-block;width:9px;height:9px;margin-right:9px;border-radius:50%;background:#007aff;box-shadow:0 0 0 4px #eaf3ff;vertical-align:1px}.head small{display:block;margin:3px 0 0 18px;color:#7c8595;font-size:11px}.head button{width:30px;height:30px;border:0;border-radius:50%;background:#f0f2f5;color:#596272;font-size:21px}
     .body{min-height:0;flex:1;overflow-y:auto;padding:14px 16px 18px;scrollbar-color:#c8d0db transparent;scrollbar-width:thin}.card{background:#fff;border:1px solid #e5e9ef;border-radius:13px;padding:11px 12px;margin-bottom:12px;box-shadow:0 1px 3px rgba(24,44,72,.035);overflow-wrap:anywhere}.eyebrow{font-size:12px;font-weight:700;color:#596273;margin-bottom:7px}.title{font-weight:700}.muted,.hint{font-size:11px;color:#697386;line-height:1.55}.hint{margin-top:8px}.warn{color:#a14b0c}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.field{min-width:0;display:block;margin:5px 0;color:#505b6d;font-size:12px}.field input,.field select{display:block;width:100%;min-height:37px;margin-top:5px;border:1px solid #d6dde7;border-radius:10px;padding:8px 10px;background:#fff;color:#1d1d1f;font-size:13px}.field input:focus,.field select:focus{outline:none;border-color:#007aff;box-shadow:0 0 0 3px rgba(0,122,255,.12)}
@@ -1373,25 +1377,15 @@
     const next = displayNext ? timeText(displayNext) : '—';
     const countdown = displayNext ? durationText(displayNext - Date.now()) : '—';
     const remainingCents = run ? Math.max(0, run.capCents - (run.lastTodayCents || 0)) : null;
-    shadow.innerHTML = css + `<button id="launch" class="launcher" title="点击展开，拖动调整位置" style="display:${state.open ? 'none' : 'block'};top:${esc(state.launcherTop)}%">调速助手</button>
-      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.6 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
+    shadow.innerHTML = css + `<button id="launch" class="launcher" title="点击展开" style="display:${state.open ? 'none' : 'block'}">调速助手</button>
+      <div class="panel" style="display:${state.open ? 'flex' : 'none'}"><div class="head"><div><strong>千川直播定时调速助手</strong><small>v1.3.7 · 支持千川总控 · 后台恢复自动核对 · 支持本机接管 · 当前直播计划 · 默认静默最小化</small></div><button id="minimize" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="eyebrow">锁定当前直播计划</div><div class="title">${esc(lock?.planName || '尚未锁定')}</div><div class="muted">账户 ${esc(lock?.accountId || '—')} · 计划 ${esc(lock?.planId || '—')}</div>${!urlContextSafeDetail() ? `<label class="field">当前页在投计划<select id="plan-choice" ${state.busy || active ? 'disabled' : ''}><option value="">请选择计划</option>${lockedOptions}</select></label>` : '<div class="hint">当前位于直播计划详情页，可直接锁定该计划。</div>'}<div class="row"><button class="btn" id="lock" ${state.busy || active ? 'disabled' : ''}>锁定当前计划</button></div></div>
       <div class="card"><div class="eyebrow">一键调速参数</div><div class="hint">调控工具：一键调速 · 调控方式：一键起量 · 起量探索目标：直播间购买</div><div class="grid"><label class="field">单次调控总预算（元）<input id="budget" type="number" min="0.01" step="0.01" value="${esc(cfg.budget)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">调控时长（小时）<input id="hours" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.hours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">续投间隔（小时）<input id="interval" type="number" min="0.5" max="24" step="0.5" value="${esc(cfg.intervalHours)}" ${state.busy || active ? 'disabled' : ''}></label><label class="field">该计划当日上限（元）<input id="cap" type="number" min="0.01" step="0.01" value="${esc(cfg.dailyCap)}" ${state.busy || active ? 'disabled' : ''}></label></div><div class="hint">上限计入当前计划今天调控列表中的全部一键调速任务，包括人工创建的任务。下一次提交会超出上限时结束本轮。</div></div>
       <div class="card"><div class="eyebrow">执行</div><div class="hint warn">每天首次启动直接按设定预算和时长创建，首轮计入当日上限。提交后核对新任务和今日预算，再按设定间隔续投。当天再次启动时先核对任务。</div><div class="row"><button class="btn primary" id="start" ${state.busy || active ? 'disabled' : ''}>启动定时调速</button><button class="btn stop" id="stop" ${run && (['scheduled', 'submitting'].includes(run.status) || (state.busy && run.takeoverCheckPending)) ? '' : 'disabled'}>停止</button></div><div class="row"><button class="btn" id="takeover" ${state.busy || state.reloading || !state.lock ? 'disabled' : ''}>本机接管并核对今日任务</button></div><div class="hint">按千川今日最新的一键起量任务恢复倒计时。接管本浏览器中同一计划的定时，其他电脑的脚本独立运行。</div>${run && run.status === 'needs_review' && !run.takeoverCheckPending ? '<div class="row"><button class="btn" id="reconcile">核对已提交任务并恢复定时（不重提）</button></div>' : ''}</div>
       <div class="card"><div class="eyebrow">执行状态</div><div class="status">${esc(state.phase)}</div><div class="metrics"><div class="metric"><span>距离下一轮</span><strong id="countdown" class="accent">${esc(countdown)}</strong></div><div class="metric"><span>单次调控预算</span><strong>${run ? yuan(run.budgetCents) + ' 元' : cfg.budget ? esc(cfg.budget) + ' 元' : '—'}</strong></div><div class="metric"><span>调控时长</span><strong>${run ? run.hours + ' 小时' : cfg.hours ? esc(cfg.hours) + ' 小时' : '—'}</strong></div><div class="metric"><span>今日剩余额度</span><strong>${remainingCents === null ? '—' : yuan(remainingCents) + ' 元'}</strong></div></div><div class="hint">${run ? '状态：' + esc(run.status) + ' · 本轮确认 ' + (run.confirmed || []).length + ' 次 · 今日已安排 ' + yuan(run.lastTodayCents || 0) + ' 元' : '尚未启动'}<br>下一轮预计：${esc(next)}${run?.lastScanAt ? ' · 预算核对于 ' + esc(timeText(run.lastScanAt)) : ''}</div></div>
       <div class="card"><div class="eyebrow">执行记录</div><div class="log">${esc((run?.logs || state.logs).slice(-35).join('\n') || '尚无记录')}</div></div><div class="card"><div class="eyebrow">结果报告</div><div class="report">${esc(state.report || '执行后生成报告')}</div><div class="row"><button class="btn" id="copy">复制报告</button></div></div></div></div>`;
     const launcher = shadow.getElementById('launch');
-    let drag = null, moved = false;
-    launcher.onpointerdown = e => { drag = { y: e.clientY, top: launcher.getBoundingClientRect().top }; launcher.setPointerCapture(e.pointerId); };
-    launcher.onpointermove = e => {
-      if (!drag) return;
-      if (Math.abs(e.clientY - drag.y) > 5) moved = true;
-      if (!moved) return;
-      const top = Math.max(12, Math.min(innerHeight - launcher.offsetHeight - 12, drag.top + e.clientY - drag.y));
-      launcher.style.top = top + 'px'; state.launcherTop = top / innerHeight * 100;
-    };
-    launcher.onpointerup = () => { if (moved) GM_setValue(LAUNCHER_KEY, state.launcherTop); drag = null; setTimeout(() => { moved = false; }, 0); };
-    launcher.onclick = () => { if (!moved) { state.open = true; render(); } };
+    launcher.onclick = () => { state.open = true; render(); };
     shadow.getElementById('minimize').onclick = () => { state.open = false; render(); };
     shadow.getElementById('lock').onclick = chooseLock;
     shadow.getElementById('start').onclick = event => { if (event.isTrusted) void start(); };

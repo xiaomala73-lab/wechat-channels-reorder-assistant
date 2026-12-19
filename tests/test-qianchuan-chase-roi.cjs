@@ -67,3 +67,12 @@ for (const file of inRepo ? rootNames : workspaceNames) {
     assert.equal(await lock('1837421927864619', 'live', 'different account'), 1);
   });
 }
+
+test('orchestrated live chase includes materials marked as controlling', () => {
+  const windowsChase = fs.readFileSync(path.join(directory, 'qianchuan-chase-windows.user.js'), 'utf8');
+  const stableOrchestrator = fs.readFileSync(path.join(directory, 'qianchuan-orchestrator-stable-windows.user.js'), 'utf8');
+  for (const script of [windowsChase, stableOrchestrator]) {
+    assert.match(script, /state\.config\.skipControlling && !state\.currentRun\?\.orchestrationId/);
+    assert.match(script, /skipControlling: cfg\.planKind === 'live' \? cfg\.skipControlling && !orchestrationId : false/);
+  }
+});

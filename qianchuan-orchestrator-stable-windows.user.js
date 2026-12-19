@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川总控（一键串联调速/调控/追投）
 // @namespace    local.qianchuan.orchestrator
-// @version      0.2.34
+// @version      0.2.35
 // @description  从巨量方舟一键进入指定千川户，按固定顺序调用调速助手、调控助手、追投助手；断点续跑；出错时报告停在哪一步
 // @match        https://agent.oceanengine.com/*
 // @match        https://qianchuan.jinritemai.com/*
@@ -70,7 +70,7 @@
   ];
   // ===================================================================
 
-  const VERSION = '0.2.34';
+  const VERSION = '0.2.35';
   const RUN_KEY = 'qc-orch-stable-run-v1';
   const LAUNCHER_KEY = 'qc-orch-launcher-v1';
   const TAB_KEY = 'qc-orch-stable-tab-v1';
@@ -4471,7 +4471,9 @@
           !!item.date && item.date >= state.config.startDate && item.date <= state.config.endDate;
         if (!/审核通过/.test(item.audit) && !dateUnreviewed) return false;
         if (!chaseStatusKnown(item)) throw new Error('素材 ' + item.id + ' 的追投状态无法确认');
-        return !state.config.skipControlling || !/调控中|正在调控/.test(item.chasing.replace(/\s+/g, ''));
+        // 总控先运行调控，再运行直播追投；该轮应允许刚调控过的素材进入追投筛选。
+        var skipControlling = state.config.skipControlling && !state.currentRun?.orchestrationId;
+        return !skipControlling || !/调控中|正在调控/.test(item.chasing.replace(/\s+/g, ''));
       }
 
       function selectedCount(drawer) {
@@ -6560,7 +6562,7 @@
             liveRoiTarget: cfg.planKind === 'live' && cfg.liveGoal === '综合营销ROI' ? Number(cfg.liveRoiTarget) : null,
             liveGoal: cfg.planKind === 'live' ? cfg.liveGoal : null,
             liveGender: cfg.planKind === 'live' ? cfg.liveGender : null,
-            skipControlling: cfg.planKind === 'live' ? cfg.skipControlling : false,
+            skipControlling: cfg.planKind === 'live' ? cfg.skipControlling && !orchestrationId : false,
             mode: cfg.mode,
             groupSize: cfg.mode === 'roi' ? cfg.roiGroupSize : cfg.dateGroupSize,
             tailMin: cfg.planKind === 'live' || cfg.mode === 'date' ? cfg.tailMin : null,

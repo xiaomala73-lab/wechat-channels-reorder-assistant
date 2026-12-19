@@ -842,7 +842,9 @@
       !!item.date && item.date >= state.config.startDate && item.date <= state.config.endDate;
     if (!/审核通过/.test(item.audit) && !dateUnreviewed) return false;
     if (!chaseStatusKnown(item)) throw new Error('素材 ' + item.id + ' 的追投状态无法确认');
-    return !state.config.skipControlling || !/调控中|正在调控/.test(item.chasing.replace(/\s+/g, ''));
+    // 总控先运行调控，再运行直播追投；该轮应允许刚调控过的素材进入追投筛选。
+    var skipControlling = state.config.skipControlling && !state.currentRun?.orchestrationId;
+    return !skipControlling || !/调控中|正在调控/.test(item.chasing.replace(/\s+/g, ''));
   }
 
   function selectedCount(drawer) {
@@ -2817,7 +2819,7 @@
         liveRoiTarget: cfg.planKind === 'live' && cfg.liveGoal === '综合营销ROI' ? Number(cfg.liveRoiTarget) : null,
         liveGoal: cfg.planKind === 'live' ? cfg.liveGoal : null,
         liveGender: cfg.planKind === 'live' ? cfg.liveGender : null,
-        skipControlling: cfg.planKind === 'live' ? cfg.skipControlling : false,
+        skipControlling: cfg.planKind === 'live' ? cfg.skipControlling && !orchestrationId : false,
         mode: cfg.mode,
         groupSize: cfg.mode === 'roi' ? cfg.roiGroupSize : cfg.dateGroupSize,
         tailMin: cfg.planKind === 'live' || cfg.mode === 'date' ? cfg.tailMin : null,

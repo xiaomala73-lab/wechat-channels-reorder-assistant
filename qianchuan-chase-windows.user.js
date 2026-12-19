@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         巨量千川素材追投助手（安全锁定版）
 // @namespace    local.qianchuan.chase
-// @version      0.5.5
+// @version      0.5.6
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js
 // @description  商品日期追投可设最终尾组最低数量；直播日期允许未审核素材；整组复核补选；提交失败限重试一次
@@ -325,6 +325,12 @@
       tailMin: Math.min(size || 5, groupSize || 5) };
   }
 
+  function localDateString() {
+    var today = new Date();
+    return [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'),
+      String(today.getDate()).padStart(2, '0')].join('-');
+  }
+
   async function captureCurrent() {
     try {
       if (state.busy) throw new Error('执行过程中不能切换计划');
@@ -338,7 +344,6 @@
       state.config.planId = current.planId;
       state.config.planName = current.planName;
       if (changed) {
-        state.config.mode = 'roi';
         state.config.budget = 100;
         state.config.hours = 24;
         Object.assign(state.config, chasePlanDefaults(current.planId, current.accountId, current.planKind));
@@ -346,8 +351,6 @@
           ? (LIVE_PLAN_ROI_DEFAULTS[current.planId] ?? 2)
           : 1;
         state.config.roiStrategy = 'strict';
-        state.config.startDate = '';
-        state.config.endDate = '';
         state.config.dashPolicy = 'pause';
         state.config.skipControlling = true;
         state.config.bid = 10.5;
@@ -355,6 +358,9 @@
         state.config.liveRoiTarget = '';
         state.config.liveGender = '女';
       }
+      var today = localDateString();
+      state.config.startDate = today;
+      state.config.endDate = today;
       state.currentRun = null;
       state.report = '';
       state.phase = '已锁定当前' + (current.planKind === 'live' ? '直播' : '商品自选') + '计划；可主动再次创建追投任务';
@@ -2173,9 +2179,7 @@
     }
     if (cfg.mode === 'roi') {
       if (cfg.planKind === 'live') {
-        var today = new Date();
-        var localDay = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'),
-          String(today.getDate()).padStart(2, '0')].join('-');
+        var localDay = localDateString();
         if (new URL(location.href).searchParams.get('dateRange') !== localDay + ',' + localDay) {
           throw new Error('直播 ROI 模式须将千川数据日期设为系统当天：' + localDay);
         }
@@ -2961,7 +2965,7 @@
       '</style>',
       '<button class="launcher" id="launch" title="点击展开" aria-label="展开千川追投助手" style="display:', state.open === false ? 'block' : 'none', '">追投助手</button>',
       '<div class="panel" style="display:', state.open === false ? 'none' : 'flex', '">',
-      '<div class="head"><strong>千川素材追投助手 v0.5.5</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
+      '<div class="head"><strong>千川素材追投助手 v0.5.6</strong><button id="close" title="最小化" aria-label="最小化助手">−</button></div>',
       '<div class="body">',
       '<div class="card"><div class="muted">锁定账户 / ', cfg.planKind === 'live' ? '推直播间计划' : '商品自选计划', '</div>',
       '<strong>', esc(cfg.accountName || '尚未锁定'), '</strong><br>',

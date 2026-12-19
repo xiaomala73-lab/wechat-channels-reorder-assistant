@@ -71,7 +71,9 @@ for (const file of inRepo ? rootNames : workspaceNames) {
 test('orchestrated live chase includes materials marked as controlling', () => {
   const windowsChase = fs.readFileSync(path.join(directory, 'qianchuan-chase-windows.user.js'), 'utf8');
   const stableOrchestrator = fs.readFileSync(path.join(directory, 'qianchuan-orchestrator-stable-windows.user.js'), 'utf8');
-  for (const script of [windowsChase, stableOrchestrator]) {
+  const androidChase = fs.readFileSync(path.join(directory, 'qianchuan-chase-android.user.js'), 'utf8');
+  const stableAndroidOrchestrator = fs.readFileSync(path.join(directory, 'qianchuan-orchestrator-stable-android.user.js'), 'utf8');
+  for (const script of [windowsChase, stableOrchestrator, androidChase, stableAndroidOrchestrator]) {
     assert.match(script, /state\.config\.skipControlling && !state\.currentRun\?\.orchestrationId/);
     assert.match(script, /skipControlling: cfg\.planKind === 'live' \? cfg\.skipControlling && !orchestrationId : false/);
   }

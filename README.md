@@ -8,13 +8,15 @@
 
 **Windows 正式版安装入口** · [千川总控 v0.2.35（安装一个文件）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-windows.user.js)
 
-**Android 安装入口** · [千川总控 v0.2.29（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
+**Android 安装入口** · [千川总控 v0.2.30（手机和平板）](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-stable-android.user.js)
 
 两端总控的新一轮共 6 户、42 步。户 3 在原计划完成后追加一次商品素材追投，每组 2 条。户 6 只做商品素材追投，每组 5 条。两条新计划默认筛选 ROI ≥ 1 的素材，每组 100 元、24 小时，每个计划每轮最多 20 组。Windows 独立素材追投助手 v0.5.4 同步这些默认值。旧轮次从断点继续时沿用原步骤。
 
 Windows 总控内的千川调控助手 v0.2.3 支持直播计划每小时自动追加预算。到点后会返回锁定的直播计划，进入「调控 → 素材/人群追投」再检查并追加符合条件的任务；出现「共0条视频」时先刷新一次。执行结束后返回「推直播间」首页，并继续下一小时倒计时。面板显示倒计时。预算编辑弹层等待超时会刷新并从任务检查点续跑，未核实提交不会重复提交。
 
 Windows 总控 v0.2.35 会在总控串联追投时将刚调控过的素材纳入直播追投筛选。直播定时调速助手 v1.3.10 会在弹窗刷新恢复后重新填写本轮已锁定的调控预算和时长。四个 Windows 助手入口固定在屏幕右侧的像素位置，纵向排列，不再随视口高度缩放或拖动。新建调控任务表单按千川对话框标记识别，弹窗刚打开或重绘、字段尚未全部出现时也会继续填写；验证码等受保护弹窗仍会停止并提示人工处理。
+
+安卓总控 v0.2.30 会在总控串联追投时将刚调控过的素材纳入直播追投筛选。
 
 安卓 Firefox 安装 [Tampermonkey 扩展](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)，再打开安卓版安装地址。方舟和千川使用「桌面版网站」。登录后从方舟先跑演练，运行时保持浏览器前台并保留启动页。安卓 v0.2.14 每户完成后，由当前工作标签页经方舟直接进入下一户，原运行进度随之保留。方舟跳转失败或超时时，可回启动页点「继续打开账户」。 [Firefox 桌面版网站说明](https://support.mozilla.org/en-US/kb/how-do-i-change-desktop-view-firefox-android)
 

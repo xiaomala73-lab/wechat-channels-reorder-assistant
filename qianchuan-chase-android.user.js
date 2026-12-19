@@ -967,7 +967,9 @@
     if (!item.audit || item.audit === '-') throw new Error('\u7D20\u6750 ' + item.id + ' \u7684\u5BA1\u6838\u72B6\u6001\u65E0\u6CD5\u786E\u8BA4');
     if (!/\u5BA1\u6838\u901A\u8FC7/.test(item.audit)) return false;
     if (!chaseStatusKnown(item)) throw new Error('\u7D20\u6750 ' + item.id + ' \u7684\u8FFD\u6295\u72B6\u6001\u65E0\u6CD5\u786E\u8BA4');
-    return !state.config.skipControlling || !/\u8C03\u63A7\u4E2D|\u6B63\u5728\u8C03\u63A7/.test(item.chasing.replace(/\s+/g, ''));
+    // The orchestrator runs governance before live chase, so include those newly governed materials.
+    var skipControlling = state.config.skipControlling && !state.currentRun?.orchestrationId;
+    return !skipControlling || !/\u8C03\u63A7\u4E2D|\u6B63\u5728\u8C03\u63A7/.test(item.chasing.replace(/\s+/g, ''));
   }
 
   function selectedCount(drawer) {
@@ -2950,7 +2952,7 @@
         liveRoiTarget: cfg.planKind === 'live' && cfg.liveGoal === '\u7EFC\u5408\u8425\u9500ROI' ? Number(cfg.liveRoiTarget) : null,
         liveGoal: cfg.planKind === 'live' ? cfg.liveGoal : null,
         liveGender: cfg.planKind === 'live' ? cfg.liveGender : null,
-        skipControlling: cfg.planKind === 'live' ? cfg.skipControlling : false,
+        skipControlling: cfg.planKind === 'live' ? cfg.skipControlling && !orchestrationId : false,
         mode: cfg.mode,
         groupSize: cfg.mode === 'roi' ? cfg.roiGroupSize : cfg.dateGroupSize,
         roiThreshold: cfg.mode === 'roi' ? cfg.roiThreshold : null,

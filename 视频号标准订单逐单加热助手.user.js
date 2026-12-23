@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频号标准订单逐单加热助手
 // @namespace    local.channels.standard-order-reorder
-// @version      0.2.22
+// @version      0.2.23
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js
 // @description  短视频与直播标准订单逐单追投，支持批量预算与成交/ROI出价、名称库、扫码与免验证提交
@@ -23,6 +23,7 @@
   const ORDER_LOADING = 'mp-table-fixed--loading';
   const HOURLY_DEFAULTS = {intervalMinutes:60, minimum:'0.5', budget:'300', bidMode:'cost', bid:'9.9'};
   const TAB_KEY = ROOT + ':tab';
+  const HOURLY_COLLAPSED_KEY = ROOT + ':hourly-collapsed';
   const NAME_LIBRARY_KEY = ROOT + ':name-library:v1';
   const PRODUCT_LIBRARY_KEY = ROOT + ':product-name-libraries:v1';
   const PRODUCT_CATEGORIES_KEY = ROOT + ':product-categories:v1';
@@ -83,6 +84,7 @@
     currentItem().submittedAt = currentItem().submittedAt || Date.now();
   }
   let open = false;
+  let hourlyCollapsed = GM_getValue(HOURLY_COLLAPSED_KEY, false) === true;
   let busy = false;
   let reloadRequested = false;
   let scanCancel = false;
@@ -109,7 +111,9 @@
     .row{display:flex;gap:7px;margin-top:9px}.btn{flex:1;min-width:0;border:1px solid #c9dcf7;border-radius:9px;background:white;color:#0765d5;padding:8px 9px;font-weight:700}.btn.primary{background:#087bff;border-color:#087bff;color:white}.btn.danger{color:#c7423d;border-color:#ffd2ce;flex:0 0 auto}.btn.small{flex:0 0 auto}.list{max-height:240px;overflow:auto;border:1px solid #e9edf3;border-radius:9px}.group{padding:7px 9px;border-bottom:1px solid #edf1f5}.group:last-child{border-bottom:0}.candidate{display:flex;gap:7px;padding:6px 0;align-items:flex-start;font-size:11px;overflow-wrap:anywhere}.candidate input{width:auto;margin:2px 0 0;flex:none}.candidate b{font-size:12px}.queueItem{padding:6px 0;border-bottom:1px solid #edf1f5;font-size:12px}.queueItem:last-child{border:0}.current{background:#eaf3ff;border-radius:7px;padding:6px}
     .log{max-height:135px;overflow:auto;padding:9px;background:#162235;color:#dceaff;border-radius:9px;white-space:pre-wrap;font:11px/1.5 Consolas,monospace}
     .intervalRow{align-items:center;flex-wrap:wrap;margin:8px 0 4px}.intervalRow input{flex:1;min-width:78px;padding:6px 8px}.intervalRow .btn{padding:6px 10px}
-    .hourlyTimer{margin:8px 0;padding:9px 10px;background:#eaf3ff;border-radius:9px}.hourlyClock{display:block;color:#135fae;font-size:26px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums}
+    .hourlyTimer{clear:both;margin:8px 0;padding:9px 10px;background:#eaf3ff;border-radius:9px}.hourlyClock{display:block;color:#135fae;font-size:26px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums}
+    .hourlyCard{display:flow-root}.hourlyCard.collapsed .hourlyTimer{margin-bottom:0}.hourlyCard.collapsed .hourlyClock{font-size:19px}
+    #stopHourlyCompact{float:right;margin:0 0 4px 6px;padding:5px 8px;font-size:12px}.hourlyCard:not(.collapsed) #stopHourlyCompact{display:none}
     .panel.editing .list{max-height:none;overflow:visible}.panel.editing .group{padding:15px 14px}.panel.editing input[data-edit-id]{padding:11px 12px;font-size:14px;margin:5px 0 10px;min-height:42px}.panel.editing .candidate{font-size:12px}.settingsToggle{float:right;margin:0 0 6px 8px;padding:5px 9px;border:1px solid #c9dcf7;border-radius:7px;color:#0765d5;background:#fff;font-size:12px}.settingsSummary{clear:both;color:#697789;font-size:12px}.panel.editing .body{scrollbar-gutter:stable}
   </style>`;
 
@@ -1550,6 +1554,15 @@
     log('已清空队列；可重新扫描');
   }
 
+  function toggleHourlySettings() {
+    hourlyCollapsed = !hourlyCollapsed;
+    const button = shadow.getElementById('toggleHourlySettings');
+    button.setAttribute('aria-expanded', String(!hourlyCollapsed));
+    button.textContent = hourlyCollapsed ? '展开设置' : '收起设置';
+    shadow.getElementById('hourlyOptions').hidden = hourlyCollapsed;
+    button.closest('.hourlyCard').classList.toggle('collapsed', hourlyCollapsed);
+    GM_setValue(HOURLY_COLLAPSED_KEY, hourlyCollapsed);
+  }
   function render() {
     const oldScroll = shadow.querySelector('.body')?.scrollTop || 0;
     const wasEditing = shadow.querySelector('.panel')?.classList.contains('editing');
@@ -1563,9 +1576,16 @@
     const canScan = !hourly && ['idle', 'ready', 'complete'].includes(state.stage);
     const namesEditable = !hourly && canEditNames();
     const lastHourlyScan = state.lastHourlyScan;
-    const hourlyCard = `<div class="card"><div class="title">定时自动追投</div>
+    const hourlyCard = `<div class="card hourlyCard ${hourlyCollapsed ? 'collapsed' : ''}">
+      <button id="toggleHourlySettings" class="settingsToggle" aria-controls="hourlyOptions" aria-expanded="${!hourlyCollapsed}">${hourlyCollapsed ? '展开设置' : '收起设置'}</button>
+      <div class="title">定时自动追投</div>
       <div class="muted">${hourly ? esc(hourly.account) + ' · ' + parseNames(hourly.names).length + ' 个名称' : '未开启'}</div>
-      ${hourly ? '<div class="hourlyTimer"><div class="muted">距下一轮扫描 · 每 ' + esc(hourly.intervalMinutes) + ' 分钟</div><span class="hourlyClock" id="hourlyCountdown" role="timer"></span><div class="muted" id="hourlyCountdownStatus" role="status"></div></div>' : ''}
+      ${hourly ? `<div class="hourlyTimer">
+        <button class="btn danger" id="stopHourlyCompact">结束自动追投</button>
+        <div class="muted">距下一轮扫描 · 每 ${esc(hourly.intervalMinutes)} 分钟</div>
+        <span class="hourlyClock" id="hourlyCountdown" role="timer"></span>
+        <div class="muted" id="hourlyCountdownStatus" role="status"></div></div>` : ''}
+      <div id="hourlyOptions" ${hourlyCollapsed ? 'hidden' : ''}>
       <div class="row intervalRow">
         <label for="hourlyInterval">扫描间隔（分钟）</label>
         <input id="hourlyInterval" type="number" min="1" max="1440" step="1" required inputmode="numeric" value="${esc(hourlySettings.intervalMinutes)}" ${busy ? 'disabled' : ''}>
@@ -1582,7 +1602,7 @@
       ${lastHourlyScan ? `<div class="hint">上轮扫描 · ${esc(lastHourlyScan.summary)}</div>
         ${lastHourlyScan.details.length ? `<details class="muted" style="margin-top:5px"${shadow.getElementById('hourlyScanDetails')?.open ? ' open' : ''} id="hourlyScanDetails"><summary>查看逐名称筛选结果</summary>
           <ul style="margin:4px 0;padding-left:17px">${lastHourlyScan.details.map(line => '<li>' + esc(line) + '</li>').join('')}</ul></details>` : ''}` : ''}
-      </div>`;
+      </div></div>`;
     const libraryCount = libraryNames().length;
     const nameLibraryEditor = nameLibraryOpen ? `<div class="group" style="margin-top:10px;border:1px solid #e1e8f1;border-radius:9px"><div class="title">管理「${esc(state.productCategory)}」名称库 · 已保存 ${libraryCount} 个</div><div class="muted">每行一个名称，可直接新增、删除或改名；点击保存后生效。保存后可从当前商品分类恢复到当前清单。</div><textarea id="nameLibraryDraft" aria-label="${esc(state.productCategory)}名称库" style="min-height:180px" ${namesEditable?'':'disabled'}>${esc(nameLibraryDraft ?? '')}</textarea><div class="row"><button class="btn primary" id="saveNameLibrary" ${namesEditable?'':'disabled'}>保存名称库</button>${state.productCategory === LEGACY_CATEGORY ? `<button class="btn" id="addBuiltinNames" ${namesEditable?'':'disabled'}>补回内置名称</button>` : ''}</div><div class="muted">原名称库已保存在「${esc(LEGACY_CATEGORY)}」。其他分类的名称清单分别保存于当前浏览器。</div></div>` : '';
     const selectedCount = selectedNames().length;
@@ -1611,7 +1631,7 @@
     if (item?.submittedAt && ['await_result','await_payment','needs_review','paused'].includes(state.stage)) {
       action += '<div class="hint">如已付款但未识别，请先在平台核对新订单名称、预算及付款状态，返回标准订单列表后人工确认。此操作会跳过本单的自动核验。</div><div class="row"><button class="btn" id="manualPaid">已人工核实付款，完成本单</button></div>';
     }
-    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.22 · 自定义扫描间隔 · 首笔同名订单决定 ROI 入选</small></div><button id="min" title="最小化">−</button></div><div class="body">
+    shadow.innerHTML = css + `<button class="launcher" id="launch" style="display:${open ? 'none' : 'block'}">加热助手</button><div class="panel ${editing ? 'editing' : ''}" style="display:${open ? 'flex' : 'none'}"><div class="head"><div><strong>视频号标准订单逐单加热助手</strong><small>v0.2.23 · 自定义扫描间隔 · 首笔同名订单决定 ROI 入选</small></div><button id="min" title="最小化">−</button></div><div class="body">
       <div class="card"><div class="title">账户与进度</div><div class="muted">${esc(state.account || accountName() || '尚未锁定账户')}</div><div class="status">${esc({idle:'等待查找来源订单',scanning:'正在扫描第 '+state.pageCount+' 页',ready:filtering ? (selectedCount ? '已预选当天符合条件的订单，请核对' : '当天没有订单符合筛选条件') : '已预选各名称最靠前的订单，请核对',locating:'正在定位来源订单',awaiting_consent:'等待核对本轮剩余订单',opening:'正在打开“再来一单”',review:approvedFor(item) ? '正在核对新单并自动提交' : '等待核对本单并提交',submitting:'已点击提交，正在核实平台结果',await_result:'已提交，持续等待支付结果',await_payment:'等待你扫码支付',verifying_payment:'支付后核对并返回列表',returning:'正在返回标准订单列表',refreshing:'每 10 笔自动刷新，加载后继续',needs_review:'已暂停，需核对当前结果',paused:'已暂停',complete:'队列全部完成'}[state.stage] || state.stage)}</div>${item ? `<div class="hint">新单：${esc(targetName(item))} · 追投预算 ¥${esc(targetBudget(item))}<br>来源：${esc(item.name)} · ${esc(item.id)} · 原预算 ¥${esc(item.budget)}<br>${esc(bidSummary(item))}${state.reviewAmount != null ? ' · 本单需支付 ¥'+esc(state.reviewAmount) : ''}</div>` : ''}${action}</div>
       ${hourlyCard}
       <div class="card"><button id="toggleSettings" class="settingsToggle">${expanded ? '收起设置' : '展开设置'}</button><div class="title">来源订单与新单设置</div>${!expanded ? `<div class="settingsSummary">${state.queue.length ? '本轮已锁定 '+state.queue.length+' 单，新名称和追投预算可在下方队列查看。' : '展开后扫描订单、编辑新名称和追投预算。'}</div>` : ''}<div style="display:${expanded ? 'block' : 'none'};clear:both"><div class="muted">先选择商品分类，每个分类有独立名称库；切换分类会载入该商品的订单名称。本轮扫描按当前分类的名称清单执行。</div><label>商品分类<select id="productCategory" ${namesEditable?'':'disabled'}>${productCategories.map(category => `<option value="${esc(category)}" ${category === state.productCategory ? 'selected' : ''}>${esc(category)}</option>`).join('')}</select></label><div class="row"><input id="newProductCategory" maxlength="30" placeholder="输入新商品名称" ${namesEditable?'':'disabled'}><button class="btn small" id="addProductCategory" ${namesEditable?'':'disabled'}>新增分类</button><button class="btn danger" id="removeProductCategory" ${namesEditable && productCategories.length > 1?'':'disabled'}>删除当前分类</button></div><div class="muted">旧版名称库已完整迁移到「${esc(LEGACY_CATEGORY)}」。新增分类后单独保存名称，不会覆盖其他商品。</div><div style="height:8px"></div><textarea id="names" placeholder="每行一个完整订单名称" ${namesEditable?'':'disabled'}>${esc(namesDraft)}</textarea><div class="row"><button class="btn" id="restoreLibraryNames" ${namesEditable?'':'disabled'}>恢复当前分类名称</button><button class="btn" id="toggleNameLibrary" ${namesEditable?'':'disabled'}>${nameLibraryOpen?'收起名称库':'管理当前分类名称库'}（${libraryCount}）</button></div><div class="row"><button class="btn" id="saveDefaultNames" ${namesEditable?'':'disabled'}>当前清单加入名称库</button><button class="btn" id="scan" ${namesEditable?'':'disabled'}>扫描订单</button>${!hourly && state.stage === 'scanning' ? '<button class="btn danger" id="cancelScan">停止扫描</button>' : ''}</div>${nameLibraryEditor}<label>最低直接成交 ROI<input id="roiMinimum" type="text" inputmode="decimal" value="${esc(state.roiMinimum)}" placeholder="例如 2.0，留空按名称扫描" ${busy || !canScan ? 'disabled' : '' }></label><div class="muted">填写后，仅查今天创建的订单。按列表顺序，每个名称只检查第一笔；第一笔必须消耗完成且直接成交 ROI 达标，后续同名订单不能替代。</div>${state.matches.length || state.scanComplete ? `<div class="muted" style="margin:8px 0">已扫描 ${state.pageCount} 页，找到 ${state.matches.length}/${names.length} 个名称</div>${batchEditor}<div class="list">${selected}</div>${!hourly && state.stage === 'ready' && selectedCount ? `<div class="hint">请核对本轮 ${selectedCount} 单的来源编号、新订单名称、追投预算、投放目标和出价。<span id="targetTotal">${totalBudget == null ? '请检查新名称、预算及目标出价' : '追投预算合计 ¥' + totalBudget.toFixed(2)}</span>。点击开始表示你已阅读并同意《微信视频号企业账号加热功能服务协议》及页面显示的《成本保障规则》（如有）；授权助手逐单核实新单金额、勾选协议并提交及支付。平台要求扫码时等待你扫码；显示“免验证提交”时直接提交付款，核对成功后继续下一单。</div>` : ''}<div class="row"><button class="btn primary" id="start" ${!namesEditable || state.stage !== 'ready' || !selectedCount ? 'disabled' : ''}>已核对并同意协议，授权本轮提交及支付</button></div>` : ''}</div>
@@ -1622,6 +1642,8 @@
     shadow.getElementById('launch').onclick = () => { open = true; render(); };
     shadow.getElementById('min').onclick = () => { open = false; nameLibraryOpen = false; render(); };
     shadow.getElementById('scan').onclick = () => scan();
+    shadow.getElementById('toggleHourlySettings').onclick = toggleHourlySettings;
+    shadow.getElementById('stopHourlyCompact')?.addEventListener('click', stopHourly);
     const intervalInput = shadow.getElementById('hourlyInterval');
     if (hourly) {
       const apply = shadow.getElementById('applyHourlyInterval');

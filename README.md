@@ -22,7 +22,7 @@
 | 视频号助手 | 安装与订阅 |
 | --- | --- |
 | 主页带货发布 | [v1.2.1](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/channels-home-video-publisher.user.js) |
-| 标准订单逐单加热（视频号追投） | [v0.2.22](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js) |
+| 标准订单逐单加热（视频号追投） | [v0.2.23](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E6%A0%87%E5%87%86%E8%AE%A2%E5%8D%95%E9%80%90%E5%8D%95%E5%8A%A0%E7%83%AD%E5%8A%A9%E6%89%8B.user.js) |
 | 订单成本保障风险预警 | [v0.1.12](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/%E8%A7%86%E9%A2%91%E5%8F%B7%E8%AE%A2%E5%8D%95%E6%88%90%E6%9C%AC%E4%BF%9D%E9%9A%9C%E9%A3%8E%E9%99%A9%E9%A2%84%E8%AD%A6.user.js) |
 
 安装或覆盖更新后，保持 Tampermonkey 的「检查更新」开启。后续版本会使用表中的同一个地址。浏览器本地保存的清单和参数需要在各设备分别设置。
@@ -115,6 +115,8 @@ node --test
 「扫描间隔（分钟）」可填 1～1440 的整数，默认 60。开启后立即扫描一次，之后从每轮扫描开始时计时。运行中修改分钟数并点击「应用间隔」，倒计时从点击时重新开始，不会立即扫描，也不会中断当前队列。旧版运行中的任务保留原计划时间，间隔仍为 60 分钟。
 
 按北京日期筛选当天创建的订单，每个名称只检查平台列表里的第一笔，消耗达到预算且直接成交 ROI 达标时入选。每轮自动逐单核对并提交，显示「免验证提交」时直接付款，平台要求扫码时等待手动扫码。自动提交会记录来源订单编号，后续扫描会跳过已发起过提交的同一来源。
+
+点击「定时自动追投」右上角的「收起设置」可隐藏参数和上轮扫描结果，点击「展开设置」即可恢复。助手会记住折叠状态。收起设置不影响任务运行，仍可查看倒计时和点击「结束自动追投」。
 
 「定时自动追投」面板实时显示距下一轮扫描的时分秒和计划扫描时间。到点仍需扫码、核对队列或返回标准订单列表时，面板会显示等待原因。
 

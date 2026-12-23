@@ -18,12 +18,17 @@ function environment(disk = new Map(), now = 1000, tab = 'tab') {
   const controls = {now, account:'账户甲', list:true, rows, scans:0, clicks:0, day, label:'免验证提交'};
   const clock = {textContent:'', parentElement:{hidden:false}};
   const timingStatus = {textContent:''};
+  const hourlyOptions = {hidden:false};
+  const toggleHourlySettings = {
+    setAttribute(name, value) { this[name] = value; },
+    closest:() => ({classList:{toggle:(_name, value) => { controls.collapsed = value; }}})
+  };
   const locks = new Set();
   class Clock extends Date { static now() { return controls.now; } }
   const context = {
     controls, tab, URL, Date:Clock, location:{href:listUrl},
     document:{querySelector:() => controls.statusFilter ? {innerText:controls.statusFilter} : null},
-    shadow:{getElementById:id => ({hourlyCountdown:clock, hourlyCountdownStatus:timingStatus})[id]},
+    shadow:{getElementById:id => ({hourlyCountdown:clock, hourlyCountdownStatus:timingStatus, hourlyOptions, toggleHourlySettings})[id]},
     crypto:{randomUUID:() => 'run-' + controls.now},
     GM_getValue:(key, fallback) => disk.has(key) ? structuredClone(disk.get(key)) : fallback,
     GM_setValue:(key, value) => disk.set(key, structuredClone(value)),
@@ -38,6 +43,7 @@ function environment(disk = new Map(), now = 1000, tab = 'tab') {
   vm.runInContext(`
     const ROOT = 'test', STORE_KEY = tab, tabId = tab, REFRESH_EVERY = 10;
     ${hourlyConstants}
+    let hourlyCollapsed = GM_getValue(HOURLY_COLLAPSED_KEY, false);
     const state = GM_getValue(STORE_KEY, {
       names:'短视频\\n直播', roiMinimum:'', stage:'idle', matches:[], queue:[], index:0,
       account:'', approvedQueueKey:'', logs:[], hourlySettings:{}, completedSinceRefresh:0
@@ -68,11 +74,36 @@ function environment(disk = new Map(), now = 1000, tab = 'tab') {
     paymentPrompt = () => controls.label === '提交';
     globalThis.api = {
       state, enableHourly, stopHourly, tick, hourlySchedule, applyHourlyInterval, submitReviewedOrder,
-      finishCurrent, clickReviewedOrder, hourlySourceIds, updateHourlyTiming
+      finishCurrent, clickReviewedOrder, hourlySourceIds, updateHourlyTiming, toggleHourlySettings
     };
   `, context);
-  return {api:context.api, controls, disk, clock, timingStatus};
+  return {api:context.api, controls, disk, clock, timingStatus, hourlyOptions, toggleHourlySettings};
 }
+
+test('collapsing settings keeps the deadline, timer and scheduled scans active', async () => {
+  const e = environment();
+  e.controls.rows = [];
+  await e.api.enableHourly();
+  const before = e.api.hourlySchedule();
+  e.api.toggleHourlySettings();
+  assert.equal(e.hourlyOptions.hidden, true);
+  assert.equal(e.controls.collapsed, true);
+  assert.equal(e.toggleHourlySettings['aria-expanded'], 'false');
+  assert.equal(e.disk.get('test:hourly-collapsed'), true);
+  assert.deepEqual(e.api.hourlySchedule(), before);
+  e.controls.now += 1000;
+  e.api.updateHourlyTiming();
+  assert.equal(e.clock.textContent, '00:59:59');
+  e.controls.now = before.nextAt;
+  await e.api.tick();
+  assert.equal(e.controls.scans, 2);
+  const restored = environment(e.disk, e.controls.now);
+  restored.api.toggleHourlySettings();
+  assert.equal(restored.hourlyOptions.hidden, false);
+  assert.equal(restored.toggleHourlySettings['aria-expanded'], 'true');
+  assert.equal(e.disk.get('test:hourly-collapsed'), false);
+  assert.equal(restored.api.hourlySchedule().nextAt, before.nextAt + hour);
+});
 
 test('starts immediately with the requested defaults and restores the hourly deadline after refresh', async () => {
   let e = environment();

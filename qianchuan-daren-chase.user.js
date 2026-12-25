@@ -3,7 +3,7 @@
 // @namespace    local.qianchuan.daren.chase
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
-// @version      0.2.4
+// @version      0.2.5
 // @description  逐计划按视频24小时ROI分组，按调控成本与1小时ROI清理在投追投。预览后分开确认。
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
@@ -159,10 +159,13 @@
     const total=numeric(txt(one('.aurora-qc-pagination-total-text',pager)).match(/共\s*([\d,]+)\s*条/)?.[1]);
     const page=numeric(txt(one('.aurora-qc-pagination-item-active',pager)));
     const size=numeric(txt(pager).match(/(\d+)\s*条\s*\/\s*页/)?.[1]);
-    const nodes=all('.aurora-qc-table-body tr[data-row-key]').filter(r=>/^\d+$/.test(r.dataset.rowKey));
-    const tables=[...new Set(nodes.map(r=>r.closest('table')).filter(Boolean))];
-    const table=unique(tables,'计划列表表格');
-    const header=one('thead tr',table,'计划列表表头');
+    // 千川新版把表头和虚拟滚动表体拆成两个 table，不能再依赖旧的
+    // .aurora-qc-table-body 类名。先按数字 row-key 找计划行，再用包含
+    // 「综合成本(元)」的表头定位列，兼容新旧两种 DOM 结构。
+    const nodes=all('tr[data-row-key]').filter(r=>/^\d+$/.test(r.dataset.rowKey));
+    const header=unique(all('table thead tr').filter(r=>
+      [...r.cells].some(cell=>txt(cell).replace(/\s+|[（(]元[）)]/g,'')===PLAN_COST)
+    ),'计划列表表头');
     const headers=[...header.cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,''));
     const costIndexes=headers.map((name,i)=>name===PLAN_COST?i:-1).filter(i=>i>=0);
     // 清理模式不依赖计划成本。创建模式遇到缺列或重复列时按无法读取处理。

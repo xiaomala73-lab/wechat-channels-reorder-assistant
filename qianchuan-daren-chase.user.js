@@ -3,7 +3,7 @@
 // @namespace    local.qianchuan.daren.chase
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
-// @version      0.2.5
+// @version      0.2.6
 // @description  逐计划按视频24小时ROI分组，按调控成本与1小时ROI清理在投追投。预览后分开确认。
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
@@ -122,7 +122,7 @@
     requireOk(lines.some(s=>new RegExp('^ID[：:]\\s*'+id+'$').test(s)) &&
       new URL(location.href).searchParams.get('adId')===id, '计划 ID 不匹配');
     // 创建看主计划投放状态，清理看素材追投任务自身的调控状态。
-    if (mode!=='clean') requireOk(lines.includes('投放中'),'目标计划未在投放中');
+    if (mode!=='clean') requireOk(lines.some(line=>/^投放中(?:\s|$)/.test(line)),'目标计划未在投放中');
     if (verifyTab) {
       requireOk(active(tab(d,mode)), '计划标签已变化');
       const date=['开始日期','结束日期'].map(x=>one('input[placeholder="请选择'+x+'"]',d,x).value).join(',');
@@ -177,7 +177,8 @@
       const link=one('.aurora-qc-promotion-product-adinfo-name-row .aurora-qc-typography-content',cell,'计划详情链接');
       requireOk(txt(cell).match(/ID[：:]\s*(\d+)/)?.[1]===id,'计划 ID 不一致');
       const costRaw=costIndex>=0?txt(r.cells[costIndex]):'';
-      return {id,name:txt(link),running:txt(r.cells[2]).split('\n')[0]==='投放中',
+      // 新版状态单元格会把「保」等图标文本拼在「投放中」后面，不能再要求整段文本严格等于「投放中」。
+      return {id,name:txt(link),running:/^投放中(?:\s|$)/.test(txt(r.cells[2])),
         cost:numeric(costRaw),costRaw,link,listPage:page};
     });
     requireOk(page && total && size && rows.length===Math.min(size,total-(page-1)*size),'等待计划列表加载');

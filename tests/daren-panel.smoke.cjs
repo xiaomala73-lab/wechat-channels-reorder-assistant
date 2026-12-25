@@ -22,7 +22,7 @@ function fixture({account,date,planCost=10}) {
     <table class="aurora-qc-table-body"><thead><tr><th>计划名称</th><th>类型</th><th>投放状态</th><th>综合成本(元)</th></tr></thead><tbody><tr data-row-key="1001">
     <td id="ad-name-1001"><div class="aurora-qc-promotion-product-adinfo-name-row">
     <a class="aurora-qc-typography-content">春季上新 · 达人计划 A</a></div>ID：1001</td>
-    <td>产品</td><td>投放中</td><td>${planCost==null?'':planCost}</td></tr></tbody></table>`;
+    <td>产品</td><td>投放中 保</td><td>${planCost==null?'':planCost}</td></tr></tbody></table>`;
   const videos=window.videos=[[101,1],[102,2.35],[103,'—'],[104,1.68]];
   const tasks=[[201,30,0.42,'调控中'],[202,40,0.8,'调控中'],[203,40,0.1,'调控结束'],[204,29,0.2,'调控中']];
   main.querySelector('a').onclick=()=>{

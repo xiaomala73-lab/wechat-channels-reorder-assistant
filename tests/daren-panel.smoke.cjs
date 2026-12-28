@@ -25,12 +25,14 @@ function fixture({account,date,planCost=10}) {
     <td>产品</td><td>投放中 保</td><td>${planCost==null?'':planCost}</td></tr></tbody></table>`;
   const videos=window.videos=[[101,1],[102,2.35],[103,'—'],[104,1.68]];
   const tasks=[[201,30,0.42,'调控中'],[202,40,0.8,'调控中'],[203,40,0.1,'调控结束'],[204,29,0.2,'调控中']];
-  main.querySelector('a').onclick=()=>{
+  main.querySelector('a').onclick=event=>{
+    const plan=event.currentTarget.closest('tr'), planId=plan.dataset.rowKey;
+    (window.openedPlans??=[]).push(planId);
     window.detailOpens=(window.detailOpens||0)+1;
-    const url=new URL(location.href); url.searchParams.set('adId','1001'); history.replaceState({},'',url);
+    const url=new URL(location.href); url.searchParams.set('adId',planId); history.replaceState({},'',url);
     const drawer=document.createElement('div');
     document.body.append(drawer); drawer.className='aurora-qc-drawer-body';
-    drawer.innerHTML=`<div role="button">关闭</div><div class="ad-detail-wrapper">${main.querySelector('tbody tr').cells[2].innerText}<br>ID：1001<br>
+    drawer.innerHTML=`<div role="button">关闭</div><div class="ad-detail-wrapper">${plan.cells[2].innerText}<br>ID：${planId}<br>
       <input placeholder="请选择开始日期" value="${date}"><input placeholder="请选择结束日期" value="${date}">
       <span id="a-tab-creative">素材</span><span id="a-tab-uni_task_center">调控</span><div id="table"></div></div>`;
     drawer.firstChild.onclick=()=>{drawer.remove();url.searchParams.delete('adId');history.replaceState({},'',url);};
@@ -85,6 +87,38 @@ function fixture({account,date,planCost=10}) {
       };
     };
   };
+}
+
+// Split table, secondary cost text, non-plan rows and a short last page.
+function splitPlans() {
+  const main=document.querySelector('main'), body=main.querySelector('table');
+  const template=body.querySelector('tbody tr'), open=template.querySelector('a').onclick;
+  const head=document.createElement('table');
+  body.before(head); body.removeAttribute('class');
+  head.innerHTML='<thead><tr><th></th><th>计划</th><th>投放状态</th><th>投放设置</th><th>营销服务</th><th>调控工具</th><th>操作</th><th>投放类型</th><th>综合成本(元)</th><th>1小时净成交单均综合成本(元)</th></tr></thead>';
+  const pager=main.querySelector('.aurora-qc-pagination');
+  const costs=['267.68<br>基础 251.94','0.12 基础 0.12','0.06','0.04<br>基础 -','0.03<br>基础 0.03',
+    '0.03<br>基础 0.03','0.02<br>基础 0.02','0.01<br>基础 0.01','-<br>基础 88','基础 100','其他 23','1,23.04','0.00<br>基础 0'];
+  function render(page) {
+    pager.innerHTML='<span class="aurora-qc-pagination-total-text">共 67 条</span><span class="aurora-qc-pagination-item-active">'+page+'</span> 10 条/页';
+    for(const [direction,step] of [['prev',-1],['next',1]]) {
+      if(page+step<1 || page+step>7) continue;
+      const button=document.createElement('li');
+      button.innerHTML='<span class="aurora-qc-pagination-'+direction+'">'+direction+'</span>';
+      button.onclick=()=>render(page+step);
+      pager.append(button);
+    }
+    body.innerHTML='<tbody><tr><td></td></tr><tr data-row-key="summary"><td>共67条计划</td></tr></tbody>';
+    for(let i=(page-1)*10;i<Math.min(67,page*10);i++) {
+      // Keep these IDs distinct from the earlier simulated submissions.
+      const row=body.tBodies[0].insertRow(), id=String(3001+i);
+      row.dataset.rowKey=id;
+      row.innerHTML='<td></td>'+template.cells[0].outerHTML.replaceAll('1001',id)+
+        '<td>投放中<br>保</td>'+'<td></td>'.repeat(5)+'<td>'+(costs[i]??'-<br>基础 -')+'</td><td>999</td>';
+      row.querySelector('a').onclick=open;
+    }
+  }
+  render(1);
 }
 
 (async()=>{
@@ -147,16 +181,20 @@ function fixture({account,date,planCost=10}) {
     await planCost.fill('10'); await run(scan);
     assert.equal(await page.evaluate(()=>window.detailOpens||0),0);
     assert.match(await status(),/成本未超门槛 1 条/);
+    assert.match(await status(),/尚未扫描视频/);
     assert.match(await get('.summary').textContent(),/跳过视频扫描/);
     await page.evaluate(()=>document.querySelector('main tbody tr').cells[3].innerText='');
     await planCost.fill('0'); await run(scan);
     assert.equal(await page.evaluate(()=>window.detailOpens||0),0);
     assert.match(await status(),/成本缺失 1 条/);
+    assert.match(await status(),/未读到综合成本/);
+    assert.doesNotMatch(await status(),/ROI/);
     assert.match(await get('.summary').textContent(),/无法读取 · 跳过视频扫描/);
-    await page.evaluate(()=>document.querySelector('main tbody tr').cells[3].innerText='10');
+    await page.evaluate(()=>document.querySelector('main tbody tr').cells[3].innerText='1,234.56\n基础 99.99');
     await planCost.fill('9');
     await run(scan);
     assert.equal(await page.evaluate(()=>window.detailOpens),1);
+    assert.match(await get('.summary').textContent(),/¥1234\.56/);
     assert(await execute.isEnabled());
     const targetUrl=page.url();
     await page.evaluate(()=>history.pushState({},'', '/overall-prom?aavid=999'));
@@ -275,7 +313,11 @@ function fixture({account,date,planCost=10}) {
     await page.evaluate(()=>{document.querySelector('.assist-task-modal').remove();window.roiInModal=null;});
     await page.evaluate(()=>document.querySelector('main tbody tr').cells[2].innerText='已暂停');
     await run(scan);
-    assert(await execute.isDisabled()); assert.match(await status(),/没有生成视频组/);
+    assert(await execute.isDisabled()); assert.match(await status(),/没有投放中的计划/);
+    await page.evaluate(()=>{
+      document.querySelector('main thead tr').deleteCell(3);
+      document.querySelector('main tbody tr').deleteCell(3);
+    });
     await get('.tabs .clean').click(); await run(scan); await run(execute);
     assert.deepEqual(await page.evaluate(()=>actions.slice(6)),[['delete','手动追投 ID：201']]);
     assert(await execute.isDisabled());
@@ -286,7 +328,34 @@ function fixture({account,date,planCost=10}) {
       assert(bounds.y+bounds.height<=height && bounds.x>=0 && bounds.x+bounds.width<=width);
       assert(await get('.body').evaluate(e=>e.scrollWidth<=e.clientWidth));
     }
+    await page.evaluate(()=>document.querySelector('main tbody tr').cells[2].innerText='投放中');
+    await run(scan);
+    assert.match(await status(),/未读到综合成本/);
+    assert(await execute.isDisabled());
+    await page.setViewportSize({width:1100,height:840});
+    await page.evaluate(splitPlans);
+    await page.evaluate(()=>window.openedPlans=[]);
+    await planCost.fill('1'); await threshold.fill('0.5'); await run(scan);
+    assert.match(await status(),/在投计划 67 条，成本达标 1 条，成本未超门槛 8 条，成本缺失 58 条/);
+    assert.deepEqual(await page.evaluate(()=>openedPlans),['3001']);
+    assert.match(await get('.summary').textContent(),/¥267\.68 · 已扫描视频/);
+    assert(await execute.isEnabled());
+    await get('.recap button').click();
+    await page.evaluate(()=>window.openedPlans=[]);
+    await planCost.fill('0.01'); await run(scan);
+    assert.match(await status(),/在投计划 67 条，成本达标 7 条，成本未超门槛 2 条，成本缺失 58 条/);
+    assert.deepEqual(await page.evaluate(()=>openedPlans),['3001','3002','3003','3004','3005','3006','3007']);
+    assert.match(await get('.summary').textContent(),/¥0\.01 · 跳过视频扫描/);
+    await page.evaluate(()=>{
+      window.openedPlans=[];
+      document.querySelector('main thead tr').cells[9].innerText='综合成本（元）';
+    });
+    await run(scan);
+    assert.match(await status(),/成本缺失 67 条.*未读到综合成本/);
+    assert.deepEqual(await page.evaluate(()=>openedPlans),[]);
+    assert(await execute.isDisabled());
     assert.deepEqual(errors,[]);
+    console.log('PASS split table, 67 synthetic plans, >1 and >0.01, missing and duplicate cost columns');
     console.log('PASS offline panel, validation, preview, expiry, modes, grouped creation, task deletion, small screens');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

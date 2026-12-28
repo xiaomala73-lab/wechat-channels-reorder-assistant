@@ -3,7 +3,7 @@
 // @namespace    local.qianchuan.daren.chase
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
-// @version      0.2.6
+// @version      0.2.7
 // @description  逐计划按视频24小时ROI分组，按调控成本与1小时ROI清理在投追投。预览后分开确认。
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
@@ -43,6 +43,12 @@
     return /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(s) && Number.isFinite(+s.replaceAll(',',''))
       ? +s.replaceAll(',','') : null;
   };
+  function parsePlanCost(raw) {
+    // 同一格可显示「267.68」和「基础 251.94」。主值缺失时不能用基础金额代替。
+    const parts=String(raw ?? '').trim().split(/\s*基础\s*/);
+    if(parts.length>2 || (parts.length===2 && !/^[-—]$/.test(parts[1]) && numeric(parts[1])===null)) return null;
+    return numeric(parts[0]);
+  }
   function validate(c, mode) {
     for (const [field,title,min,max,step] of mode === 'create' ?
       [['planCost','计划综合成本',0,Infinity],['threshold','视频 ROI',0,Infinity],
@@ -159,14 +165,12 @@
     const total=numeric(txt(one('.aurora-qc-pagination-total-text',pager)).match(/共\s*([\d,]+)\s*条/)?.[1]);
     const page=numeric(txt(one('.aurora-qc-pagination-item-active',pager)));
     const size=numeric(txt(pager).match(/(\d+)\s*条\s*\/\s*页/)?.[1]);
-    // 千川新版把表头和虚拟滚动表体拆成两个 table，不能再依赖旧的
-    // .aurora-qc-table-body 类名。先按数字 row-key 找计划行，再用包含
-    // 「综合成本(元)」的表头定位列，兼容新旧两种 DOM 结构。
+    // 表头和虚拟滚动表体可能分属两个 table。清理任务不要求计划成本列可见。
     const nodes=all('tr[data-row-key]').filter(r=>/^\d+$/.test(r.dataset.rowKey));
-    const header=unique(all('table thead tr').filter(r=>
-      [...r.cells].some(cell=>txt(cell).replace(/\s+|[（(]元[）)]/g,'')===PLAN_COST)
-    ),'计划列表表头');
-    const headers=[...header.cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,''));
+    const headers=unique(all('table thead tr')
+      .map(r=>[...r.cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,'')))
+      .filter(h=>h.some(s=>s==='计划'||s==='计划名称') && h.includes('投放状态')),'计划列表表头');
+    const statusIndex=unique(headers.map((name,i)=>name==='投放状态'?i:-1).filter(i=>i>=0),'投放状态列');
     const costIndexes=headers.map((name,i)=>name===PLAN_COST?i:-1).filter(i=>i>=0);
     // 清理模式不依赖计划成本。创建模式遇到缺列或重复列时按无法读取处理。
     const costIndex=costIndexes.length===1?costIndexes[0]:-1;
@@ -178,8 +182,8 @@
       requireOk(txt(cell).match(/ID[：:]\s*(\d+)/)?.[1]===id,'计划 ID 不一致');
       const costRaw=costIndex>=0?txt(r.cells[costIndex]):'';
       // 新版状态单元格会把「保」等图标文本拼在「投放中」后面，不能再要求整段文本严格等于「投放中」。
-      return {id,name:txt(link),running:/^投放中(?:\s|$)/.test(txt(r.cells[2])),
-        cost:numeric(costRaw),costRaw,link,listPage:page};
+      return {id,name:txt(link),running:/^投放中(?:\s|$)/.test(txt(r.cells[statusIndex])),
+        cost:parsePlanCost(costRaw),costRaw,link,listPage:page};
     });
     requireOk(page && total && size && rows.length===Math.min(size,total-(page-1)*size),'等待计划列表加载');
     return paged(rows,pager,page,total,'.aurora-qc-pagination-prev','.aurora-qc-pagination-next');
@@ -593,14 +597,22 @@
       (s.missingCost?'，成本缺失 '+s.missingCost+' 条':'')+'。';
     const excluded=s.excluded.size?'，已排除 '+s.excluded.size+' 组':'';
     if(n) setStatus(summary+'已选 '+n+' 组'+excluded+'，预算合计 ¥'+(n*s.config.budget).toLocaleString('zh-CN')+'。','ok');
-    else setStatus(summary+(s.plans.some(p=>p.groups.length)?'未选中任何组。请先核对已提交记录，再勾选。':'没有生成视频组，请检查视频 ROI 门槛。'),'warn');
+    else {
+      let reason;
+      if(!s.runningPlanCount) reason='没有投放中的计划。';
+      else if(s.missingCost===s.runningPlanCount) reason='未读到综合成本，请检查「综合成本(元)」列及主金额。尚未扫描视频。';
+      else if(!s.planCount) reason='已读取的综合成本均未超过 '+s.config.planCost+' 元，尚未扫描视频。';
+      else if(!s.plans.length) reason='没有生成视频组，请检查视频追投资格和 24 小时 ROI 门槛。';
+      else reason='未选中任何组。请先核对已提交记录，再勾选。';
+      setStatus(summary+reason,'warn');
+    }
     refreshButtons();
   }
   function renderPreview() {
     const s=snapshot, create=s.mode==='create', n=workCount();
     if(create && n) {
       const c=s.config;
-      ui.rules.textContent='视频 ROI ≥ '+c.threshold+' · 每组 '+c.size+' 条 · 每计划最多 '+c.limit+' 组\n每组预算 ¥'+c.budget+' · 追投 '+c.hours+' 小时';
+      ui.rules.textContent='计划综合成本 > '+c.planCost+' 元 · 视频 ROI ≥ '+c.threshold+'\n每组 '+c.size+' 条 · 每计划最多 '+c.limit+' 组\n每组预算 ¥'+c.budget+' · 追投 '+c.hours+' 小时';
       ui.createBox.hidden=true; ui.recap.hidden=false;
     }
     const stats=create?[['在投计划',s.runningPlanCount],['达成本门槛',s.planCount],['待创建组数',n]]:
@@ -622,7 +634,8 @@
         ]));
         audit.append(el('small',{text:'仅扫描综合成本 > '+s.config.planCost+' 元的计划'}));
         for(const p of s.costAudit) {
-          const cost=Number.isFinite(p.cost)?'¥'+p.cost:'无法读取';
+          const cost=Number.isFinite(p.cost)?'¥'+p.cost:
+            (p.costRaw?'无法读取（'+p.costRaw.replace(/\s+/g,' ').slice(0,40)+'）':'无法读取');
           audit.append(el('small',{text:p.name+'（'+p.id+'） · '+cost+' · '+(p.passes?'已扫描视频':'跳过视频扫描')}));
         }
         ui.summary.append(audit);
@@ -1044,9 +1057,7 @@
     if(mode==='create') {
       updateSelection(snapshot);
     } else if(!n) {
-      setStatus(mode==='create'?
-        '没有可创建的视频组。请检查投放状态、视频资格和 ROI 门槛。':
-        '没有调控中的任务同时满足成本和 ROI 条件，无需删除。','warn');
+      setStatus('没有调控中的任务同时满足成本和 ROI 条件，无需删除。','warn');
     } else {
       setStatus('将删除 '+n+' 条追投任务，含达标的手动任务。删除不可恢复。','warn');
     }

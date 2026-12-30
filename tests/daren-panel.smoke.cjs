@@ -41,6 +41,7 @@ function fixture({account,date,planCost=10}) {
       const create=tab.innerText==='素材';
       const headers=create?['选择','视频','24小时净成交综合营销ROI','素材类型','操作','审核状态']:
         ['任务名称','调控状态','调控综合成本','调控1小时净成交综合营销ROI','操作'];
+      if(create && window.hideRoi) headers[2]='其他指标';
       const rows=create?videos.map(([id,roi])=>['<input type="checkbox" value="'+id+'">','素材ID：'+id,roi,'自选投放素材','<button>追投</button> 编辑 删除','通过']):
         tasks.map(([id,cost,roi,status])=>['手动追投 ID：'+id,status,cost,roi,'<iconpark-icon name="oc-icon-delete">删除</iconpark-icon>']);
       const root=drawer.querySelector('#table');
@@ -99,13 +100,24 @@ function splitPlans() {
   const pager=main.querySelector('.aurora-qc-pagination');
   const costs=['267.68<br>基础 251.94','0.12 基础 0.12','0.06','0.04<br>基础 -','0.03<br>基础 0.03',
     '0.03<br>基础 0.03','0.02<br>基础 0.02','0.01<br>基础 0.01','-<br>基础 88','基础 100','其他 23','1,23.04','0.00<br>基础 0'];
+  window.sortClicks=0;
+  window.pages=[];
+  const th=head.rows[0].cells[8];
+  th.innerHTML+='<span class="aurora-qc-table-column-sorter-down"> </span>';
+  th.firstElementChild.style.cssText='display:inline-block;width:10px;height:10px';
+  th.onclick=()=>{
+    window.sortClicks++;
+    const asc=window.sortClicks===1;
+    th.setAttribute('aria-sort',asc?'ascending':'descending');
+    setTimeout(()=>render(1),240);
+  };
   function render(page) {
     pager.innerHTML='<span class="aurora-qc-pagination-total-text">共 67 条</span><span class="aurora-qc-pagination-item-active">'+page+'</span> 10 条/页';
     for(const [direction,step] of [['prev',-1],['next',1]]) {
       if(page+step<1 || page+step>7) continue;
       const button=document.createElement('li');
       button.innerHTML='<span class="aurora-qc-pagination-'+direction+'">'+direction+'</span>';
-      button.onclick=()=>render(page+step);
+      button.onclick=()=>{window.pages.push(page+step);render(page+step);};
       pager.append(button);
     }
     body.innerHTML='<tbody><tr><td></td></tr><tr data-row-key="summary"><td>共67条计划</td></tr></tbody>';
@@ -113,8 +125,9 @@ function splitPlans() {
       // Keep these IDs distinct from the earlier simulated submissions.
       const row=body.tBodies[0].insertRow(), id=String(3001+i);
       row.dataset.rowKey=id;
+      const value=th.getAttribute('aria-sort')==='descending'?costs[i]:i;
       row.innerHTML='<td></td>'+template.cells[0].outerHTML.replaceAll('1001',id)+
-        '<td>投放中<br>保</td>'+'<td></td>'.repeat(5)+'<td>'+(costs[i]??'-<br>基础 -')+'</td><td>999</td>';
+        '<td>投放中<br>保</td>'+'<td></td>'.repeat(5)+'<td>'+(value??'-<br>基础 -')+'</td><td>999</td>';
       row.querySelector('a').onclick=open;
     }
   }
@@ -204,8 +217,19 @@ function splitPlans() {
     await get('.launch').click();
     assert(await execute.isDisabled());
     await shot('create');
-    await threshold.fill('');
+    await threshold.fill('-1');
     assert(await scan.isDisabled());
+    await threshold.fill('');
+    assert(await scan.isEnabled());
+    assert.equal(await page.evaluate(()=>saved.threshold),null);
+    await run(scan);
+    assert.equal(await execute.textContent(),'确认创建 4 组');
+    assert.match(await get('.recap').textContent(),/不限 ROI/);
+    assert.match(await get('.group').last().textContent(),/103ROI —/);
+    await get('.recap button').click();
+    await threshold.fill('0'); await run(scan);
+    assert.equal(await execute.textContent(),'确认创建 3 组');
+    await get('.recap button').click();
     await threshold.fill('10'); await run(scan);
     assert(await execute.isDisabled()); assert.match(await status(),/没有生成视频组/);
     await threshold.fill('1'); await run(scan);
@@ -336,26 +360,77 @@ function splitPlans() {
     await page.evaluate(splitPlans);
     await page.evaluate(()=>window.openedPlans=[]);
     await planCost.fill('1'); await threshold.fill('0.5'); await run(scan);
-    assert.match(await status(),/在投计划 67 条，成本达标 1 条，成本未超门槛 8 条，成本缺失 58 条/);
+    assert.match(await status(),/已检查 2\/67 条.*成本达标 1 条.*提前停止/);
+    assert.deepEqual(await page.evaluate(()=>[sortClicks,pages]),[2,[]]);
     assert.deepEqual(await page.evaluate(()=>openedPlans),['3001']);
     assert.match(await get('.summary').textContent(),/¥267\.68 · 已扫描视频/);
     assert(await execute.isEnabled());
     await get('.recap button').click();
     await page.evaluate(()=>window.openedPlans=[]);
     await planCost.fill('0.01'); await run(scan);
-    assert.match(await status(),/在投计划 67 条，成本达标 7 条，成本未超门槛 2 条，成本缺失 58 条/);
+    assert.match(await status(),/已检查 8\/67 条.*成本达标 7 条.*提前停止/);
+    assert.deepEqual(await page.evaluate(()=>[sortClicks,pages]),[2,[]]);
     assert.deepEqual(await page.evaluate(()=>openedPlans),['3001','3002','3003','3004','3005','3006','3007']);
     assert.match(await get('.summary').textContent(),/¥0\.01 · 跳过视频扫描/);
+    await get('.recap button').click();
+    await planCost.fill('0');
+    await page.evaluate(()=>window.openedPlans=[]);
+    await run(scan);
+    assert.match(await status(),/已检查 13\/67 条.*成本达标 8 条.*成本缺失 4 条/);
+    assert.deepEqual(await page.evaluate(()=>[openedPlans.length,pages]),[8,[2]]);
+    await get('.recap button').click();
+    await planCost.fill('1');
+    await threshold.fill('');
+    await get('input[aria-label^="每计划上限"]').fill('1');
+    await run(scan);
+    assert.match(await status(),/组数上限外 2 条视频/);
+    assert.deepEqual(await page.evaluate(()=>pages),[2,1]);
+    await get('.recap button').click();
+    await get('input[aria-label^="每计划上限"]').fill('4');
+    await page.evaluate(()=>{
+      window.hideRoi=true;
+      window.videos[2][1]='';
+      window.blockedId='101';
+    });
+    await run(scan);
+    assert.equal(await execute.textContent(),'确认创建 2 组');
+    assert.equal(await get('.group .row').count(),3);
+    await run(execute);
+    assert.deepEqual(await page.evaluate(()=>actions.slice(7)),[['create',['102','103'],'100','24'],['create',['104'],'100','24']]);
+    await page.evaluate(()=>{
+      window.openedPlans=[];
+      document.querySelector('main tbody tr[data-row-key="3002"]').cells[2].innerText='已暂停';
+    });
+    await run(scan);
+    assert.match(await status(),/已检查 2\/67 条.*提前停止/);
+    assert.deepEqual(await page.evaluate(()=>openedPlans),['3001']);
+    // Sorting must be confirmed by both the header and the cost values.
+    await page.evaluate(()=>{
+      window.openedPlans=[];
+      document.querySelector('main tbody tr[data-row-key="3002"]').cells[8].innerText='999';
+    });
+    await scan.click(); await get('.stop').waitFor({state:'hidden',timeout:9000});
+    assert.match(await status(),/综合成本顺序发生变化/);
+    assert(await execute.isDisabled());
+    assert.deepEqual(await page.evaluate(()=>openedPlans),[]);
+    await page.evaluate(()=>{
+      const th=document.querySelector('main thead tr').cells[8];
+      th.removeAttribute('aria-sort');
+      th.firstElementChild.classList.add('active');
+      document.querySelector('main tbody tr[data-row-key="3002"]').cells[8].innerText='0.12';
+    });
+    await run(scan);
+    assert.deepEqual(await page.evaluate(()=>[sortClicks,openedPlans]),[2,['3001']]);
     await page.evaluate(()=>{
       window.openedPlans=[];
       document.querySelector('main thead tr').cells[9].innerText='综合成本（元）';
     });
-    await run(scan);
-    assert.match(await status(),/成本缺失 67 条.*未读到综合成本/);
+    await scan.click(); await get('.stop').waitFor({state:'hidden'});
+    assert.match(await status(),/未找到唯一的.*综合成本/);
     assert.deepEqual(await page.evaluate(()=>openedPlans),[]);
     assert(await execute.isDisabled());
     assert.deepEqual(errors,[]);
-    console.log('PASS split table, 67 synthetic plans, >1 and >0.01, missing and duplicate cost columns');
+    console.log('PASS cost sorting, early stop in 67 plans, missing and duplicate costs, optional ROI, group caps, offline execution');
     console.log('PASS offline panel, validation, preview, expiry, modes, grouped creation, task deletion, small screens');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

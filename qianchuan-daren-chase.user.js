@@ -3,8 +3,8 @@
 // @namespace    local.qianchuan.daren.chase
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
-// @version      0.2.7
-// @description  逐计划按视频24小时ROI分组，按调控成本与1小时ROI清理在投追投。预览后分开确认。
+// @version      0.2.8
+// @description  按综合成本降序扫描，视频24小时ROI留空时纳入全部可追投自选视频。创建和清理分别预览确认。
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
 // @run-at       document-idle
@@ -56,37 +56,39 @@
        ['budget','每组预算',100,500,1],['hours','追投小时数',0.5,24,0.5]] :
       [['cost','调控综合成本',0,Infinity],['low','任务 ROI',0,Infinity]]) {
       const n = c[field];
+      if(field==='threshold' && n===null) continue;
       requireOk(Number.isFinite(n) && n >= min && n <= max && (!step || Number.isInteger(n/step)),
         '请检查' + title + (step ? '（' + min + '–' + max + '，步长 ' + step + '）' : '，请输入非负数'));
     }
   }
-  const eligible = (v,c) => v.selectable && Number.isFinite(v.roi) && v.roi >= c.threshold;
+  const eligible = (v,c) => v.selectable && (c.threshold===null || (Number.isFinite(v.roi) && v.roi >= c.threshold));
   function eligibilityIssue(preview,row,c) {
     if(eligible(row,c)) return '';
     const roi=Number.isFinite(row.roi)?row.roi:'无有效值';
     const reason=!row.selectable?'当前不可追投':!Number.isFinite(row.roi)?'无法读取 ROI':'低于门槛 '+c.threshold;
-    return '视频 '+row.id+'（预览 ROI '+preview.roi+'，当前 '+roi+'）'+reason;
+    return '视频 '+row.id+'（预览 ROI '+(preview.roi??'—')+'，当前 '+roi+'）'+reason;
   }
   const removable = (t,c) => t.status === '调控中' && Number.isFinite(t.cost) && t.cost >= c.cost &&
     Number.isFinite(t.roi) && t.roi < c.low;
   function groupVideos(rows,c,blocked = new Set()) {
     validate(c,'create');
     const videos = rows.filter(v => eligible(v,c) && !blocked.has(v.id))
-      .sort((a,b) => b.roi - a.roi || a.id.localeCompare(b.id));
+      .sort((a,b) => (b.roi??-1) - (a.roi??-1) || a.id.localeCompare(b.id));
     requireOk(new Set(videos.map(v => v.id)).size === videos.length, '视频 ID 重复，请重新扫描');
     const groups = [];
     for (let i=0; i<videos.length && groups.length<c.limit; i+=c.size) groups.push(videos.slice(i,i+c.size));
     return groups;
   }
-  function parseRow(headers,values,mode) {
+  function parseRow(headers,values,mode,needRoi=true) {
     requireOk(values.length === headers.length, '表头和数据列数不一致');
     const read = label => values[unique(headers.map((name,i)=>name===label?i:-1).filter(i=>i>=0),label)];
     if (mode === 'create') {
       const id = unique([...read('视频').matchAll(/素材ID[：:]\s*(\d+)/g)],'素材 ID')[1];
-      const type=read('素材类型'), operation=read('操作'), audit=read('审核状态'), roiRaw=read(VIDEO);
+      const type=read('素材类型'), operation=read('操作'), audit=read('审核状态');
+      const roiRaw=needRoi || headers.filter(h=>h===VIDEO).length===1 ? read(VIDEO) : '';
       return {id, roi:numeric(roiRaw), selectable:type === '自选投放素材' &&
         operation.split(/\s+/).includes('追投') && !/拒绝|不通过|失败|禁止/.test(audit),
-        ready:!!(type && operation && audit && roiRaw)};
+        ready:!!(type && operation && audit && (!needRoi || roiRaw))};
     }
     const cell = read('任务名称');
     const match = unique([...cell.matchAll(/ID[：:]\s*(\d+)/g)],'任务 ID');
@@ -167,9 +169,11 @@
     const size=numeric(txt(pager).match(/(\d+)\s*条\s*\/\s*页/)?.[1]);
     // 表头和虚拟滚动表体可能分属两个 table。清理任务不要求计划成本列可见。
     const nodes=all('tr[data-row-key]').filter(r=>/^\d+$/.test(r.dataset.rowKey));
-    const headers=unique(all('table thead tr')
-      .map(r=>[...r.cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,'')))
-      .filter(h=>h.some(s=>s==='计划'||s==='计划名称') && h.includes('投放状态')),'计划列表表头');
+    const {header,headers}=unique(all('table thead tr')
+      .map(header=>({header,headers:[...header.cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,''))}))
+      .filter(({headers:h})=>h.some(s=>s==='计划'||s==='计划名称') && h.includes('投放状态')),'计划列表表头');
+    const wrapper=header.closest('.aurora-qc-table-wrapper') || header.closest('table');
+    requireOk(!all('.aurora-qc-spin-spinning, [aria-busy="true"]',wrapper).length,'等待计划列表刷新');
     const statusIndex=unique(headers.map((name,i)=>name==='投放状态'?i:-1).filter(i=>i>=0),'投放状态列');
     const costIndexes=headers.map((name,i)=>name===PLAN_COST?i:-1).filter(i=>i>=0);
     // 清理模式不依赖计划成本。创建模式遇到缺列或重复列时按无法读取处理。
@@ -186,7 +190,49 @@
         cost:parsePlanCost(costRaw),costRaw,link,listPage:page};
     });
     requireOk(page && total && size && rows.length===Math.min(size,total-(page-1)*size),'等待计划列表加载');
-    return paged(rows,pager,page,total,'.aurora-qc-pagination-prev','.aurora-qc-pagination-next');
+    const costHeader=header.cells[costIndex];
+    const sort=costOrder(costHeader);
+    const b=paged(rows,pager,page,total,'.aurora-qc-pagination-prev','.aurora-qc-pagination-next');
+    return {...b,costHeader,sort,size,signature:sort+b.signature};
+  }
+  function costOrder(th) {
+    if(!th) return 'none';
+    const state=th.getAttribute('aria-sort');
+    const down=state==='descending' || !!th.querySelector('.aurora-qc-table-column-sorter-down.active');
+    const up=state==='ascending' || !!th.querySelector('.aurora-qc-table-column-sorter-up.active');
+    return down===up?'none':down?'desc':'asc';
+  }
+  function checkDescending(b,previous=Infinity) {
+    requireOk(b.total===1 || b.sort==='desc','未确认综合成本降序，请在千川将「综合成本(元)」设为降序后重新扫描');
+    for(const row of b.rows) {
+      if(row.cost===null) continue;
+      requireOk(row.cost<=previous,'综合成本顺序发生变化，请按降序重新扫描');
+      previous=row.cost;
+    }
+    return previous;
+  }
+  async function startCostScan() {
+    setStatus('正在按综合成本降序排列计划…');
+    let b=await wait(plans,'读取计划列表',12000);
+    if(b.total===1) return b;
+    requireOk(b.costHeader,'未找到唯一的「综合成本(元)」列，无法按成本降序扫描');
+    // 千川表头按点击次数循环切换。每次等方向改变、列表稳定后再决定是否再点。
+    for(let i=0;b.sort!=='desc' && i<3;i++) {
+      const before=b.sort;
+      const arrow=one('.aurora-qc-table-column-sorter-down',b.costHeader,'综合成本降序箭头');
+      click(arrow);
+      b=await wait(()=>{
+        const next=plans();
+        return next.costHeader && next.sort!==before && next;
+      },'切换综合成本排序，请确认表头排序箭头',10000,600);
+    }
+    if(b.page!==1) await setPlanPage(1);
+    return wait(()=>{
+      const first=plans();
+      requireOk(first.page===1,'等待计划首页');
+      checkDescending(first);
+      return first;
+    },'核对综合成本降序',6000,360);
   }
   function paged(rows,pager,page,total,prev,next) {
     const get=s=>{const e=pager?.querySelector(s)?.closest('li');return off(e)?null:e;};
@@ -213,7 +259,10 @@
     requireOk(!txt(d).includes('加载中...'),'数据加载中');
     const head=one('.main-vmok-plugin-table__head-wrapper table',d,'数据表头');
     const headers=[...head.rows[0].cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,''));
-    for (const name of mode==='create'?['视频',VIDEO]:['任务名称',COST,TASK]) unique(headers.filter(x=>x===name),name);
+    const needRoi=mode!=='create' || (job==='execute'?runConfig:config).threshold!==null;
+    const required=mode==='create'?['视频']:['任务名称',COST,TASK];
+    if(mode==='create' && needRoi) required.push(VIDEO);
+    for (const name of required) unique(headers.filter(x=>x===name),name);
     const nodes=all('.main-vmok-plugin-table__body-wrapper tbody tr',d);
     if (!nodes.length && /哎呀[,，]?\s*暂无数据|共\s*0\s*条/.test(txt(d))) return paged([],null,1,0);
     const pagers=all('.main-vmok-plugin-oc-pagination-wrapper',d);
@@ -224,7 +273,7 @@
     const page=single?1:numeric(txt(one('.main-vmok-plugin-page-turner__item--active',pager)));
     requireOk(page && total && nodes.length,'分页数据未加载');
     const rows=nodes.map(node=>{
-      const row=parseRow(headers,[...node.cells].map(txt),mode);
+      const row=parseRow(headers,[...node.cells].map(txt),mode,needRoi);
       if (mode==='create') {
         row.check=node.cells[0].querySelector('input[type=checkbox]');
         row.selectable=!!(row.selectable && row.check && !row.check.disabled);
@@ -238,7 +287,7 @@
 
 
   // 操作面板。所有站点数据都通过 textContent 渲染。
-  const DEFAULTS = Object.freeze({planCost:0,threshold:2,size:5,limit:4,budget:100,hours:24,cost:30,low:0.8});
+  const DEFAULTS = Object.freeze({planCost:0,threshold:null,size:5,limit:4,budget:100,hours:24,cost:30,low:0.8});
   let config = {...DEFAULTS}, currentMode = 'create';
   try {
     const saved = GM_getValue(key + '-config', null);
@@ -287,6 +336,7 @@
     .input:focus-within{border-color:#5485ff;box-shadow:0 0 0 3px #edf3ff}.input:has(:invalid){border-color:var(--red)}
     .input input{outline:none;border:0;background:none;padding:0;min-width:0;width:100%;height:100%;font-size:15px;color:var(--ink);font-weight:600}
     .input input::-webkit-inner-spin-button{margin:0}.input em{font:600 16px "Segoe UI";color:var(--blue)}
+    .input:has(input:placeholder-shown) em{display:none}
     .metric{grid-column:1/-1;grid-template-columns:1fr 112px;align-items:center;gap:8px;padding-bottom:15px;border-bottom:1px solid var(--line)}
     .metric:last-child{border:0;padding:0}.metric b{display:block;font-size:14px;margin-bottom:2px}
     .hint{font-size:12px;line-height:1.7;color:var(--muted);margin-top:14px;display:flex;gap:7px;align-items:flex-start;white-space:pre-line}
@@ -359,13 +409,16 @@
   ui.cleanBox=el('div',{class:'box'});
   ui.inputs={};
   function field(name,label,unit,range,min=0,max=null,step='any',operator='') {
-    const input=el('input',{type:'number',step,min,required:'',value:config[name],'aria-label':label+' '+range+' '+operator});
+    const optional=name==='threshold';
+    const input=el('input',{type:'number',step,min,value:config[name]??'','aria-label':label+' '+range+' '+operator});
+    input.required=!optional;
+    if(optional) input.placeholder='不限 ROI';
     if(max!==null) input.max=max;
     ui.inputs[name]=input;
     input.addEventListener('input',()=>{
-      config[name]=input.valueAsNumber;
-      if (input.validity.valid) {
-        try { GM_setValue(key+'-config',Object.fromEntries(Object.entries(config).filter(([,v])=>Number.isFinite(v)))); } catch (_) {}
+      config[name]=optional && input.value==='' && !input.validity.badInput ? null : input.valueAsNumber;
+      if (input.validity.valid && Object.values(config).every(v=>v===null || Number.isFinite(v))) {
+        try { GM_setValue(key+'-config',{...config}); } catch (_) {}
       }
       resetPreview('参数已更改，请重新扫描。');
     });
@@ -378,12 +431,12 @@
   const hint=text=>el('div',{class:'hint'},[icon('info'),text]);
   ui.createBox.append(el('div',{class:'grid'},[
     field('planCost','计划综合成本','','计划列表「综合成本(元)」，不含等于门槛',0,null,'any','>'),
-    field('threshold','视频 ROI 门槛','','24 小时净成交综合营销 ROI',0,null,'any','≥'),
+    field('threshold','视频 ROI 门槛','','24 小时净成交综合营销 ROI · 留空不限',0,null,'any','≥'),
     field('size','每组视频','条','1–20',1,20,1),
     field('limit','每计划上限','组','1–20',1,20,1),
     field('budget','每组预算','元','100–500',100,500,1),
     field('hours','追投时长','小时','0.5–24',0.5,24,0.5)
-    ]),hint('先按计划列表“综合成本”筛选，仅打开成本大于门槛的投放中计划。再筛可追投视频，按 ROI 降序分组，尾组保留。'));
+    ]),hint('按综合成本降序扫描，遇到不超过门槛的金额即停止。ROI 留空时，所有可追投自选视频都参与分组，含暂无 ROI 的视频，仍受每计划组数上限限制。'));
   ui.cleanBox.append(el('div',{class:'grid'},[
     field('cost','调控综合成本','元','成本和 ROI 需同时达标',0,null,'any','≥'),
     field('low','任务 ROI 门槛','','调控 1 小时净成交综合营销 ROI',0,null,'any','<')
@@ -512,16 +565,25 @@
     let b=await wait(()=>plans(),'等待计划列表',12000); let steps=0;
     while (b.page!==target) {
       requireOk(++steps<=500,'计划翻页次数异常');
-      const direction=b.page<target?1:-1, button=direction>0?b.next:b.prev, old=b.page, oldSig=b.signature;
+      const first=target===1 && all('.aurora-qc-pagination .aurora-qc-pagination-item-1').find(e=>txt(e)==='1');
+      const direction=b.page<target?1:-1, button=first || (direction>0?b.next:b.prev), old=b.page;
       requireOk(button,'计划列表无法向目标页翻页');
+      const priorIds=new Set(b.rows.map(r=>r.id));
       click(button);
-      b=await wait(()=>{const n=plans();return n.page===old+direction && n.signature!==oldSig ? n:false;},'计划列表翻页',10000);
+      b=await wait(()=>{
+        const n=plans();
+        return n.page===(first?1:old+direction) && n.rows.every(r=>!priorIds.has(r.id)) && n;
+      },'计划列表翻页',10000,240);
     }
     return b;
   }
-  async function openPlan(plan,mode='create') {
+  async function openPlan(plan,mode='create',c=config) {
     const b=await setPlanPage(plan.listPage);
     const row=unique(b.rows.filter(r=>r.id===plan.id),'目标计划 '+plan.id);
+    if(mode==='create') {
+      checkDescending(b);
+      requireOk(row.running && Number.isFinite(row.cost) && row.cost>c.planCost,'计划投放状态或综合成本已变化，请重新扫描');
+    }
     click(row.link);
     return await wait(()=>detail(plan.id,mode,false), '打开计划 '+plan.id, 15000);
   }
@@ -592,17 +654,19 @@
     const stats=ui.summary.querySelectorAll('.stats b');
     stats[1].textContent=s.planCount;
     stats[2].textContent=n;
-    const summary='在投计划 '+s.runningPlanCount+' 条，成本达标 '+s.planCount+' 条'+
+    const summary='已检查 '+s.checkedCount+'/'+s.total+' 条，在投计划 '+s.runningPlanCount+' 条，成本达标 '+s.planCount+' 条'+
       (s.costSkipped?'，成本未超门槛 '+s.costSkipped+' 条':'')+
-      (s.missingCost?'，成本缺失 '+s.missingCost+' 条':'')+'。';
+      (s.missingCost?'，成本缺失 '+s.missingCost+' 条':'')+'。'+
+      (s.checkedCount<s.total?'已按降序提前停止。':'')+
+      (s.capped?'组数上限外 '+s.capped+' 条视频未入选。':'');
     const excluded=s.excluded.size?'，已排除 '+s.excluded.size+' 组':'';
     if(n) setStatus(summary+'已选 '+n+' 组'+excluded+'，预算合计 ¥'+(n*s.config.budget).toLocaleString('zh-CN')+'。','ok');
     else {
       let reason;
-      if(!s.runningPlanCount) reason='没有投放中的计划。';
+      if(!s.runningPlanCount) reason=s.checkedCount<s.total?'没有成本达标的投放中计划。':'没有投放中的计划。';
       else if(s.missingCost===s.runningPlanCount) reason='未读到综合成本，请检查「综合成本(元)」列及主金额。尚未扫描视频。';
       else if(!s.planCount) reason='已读取的综合成本均未超过 '+s.config.planCost+' 元，尚未扫描视频。';
-      else if(!s.plans.length) reason='没有生成视频组，请检查视频追投资格和 24 小时 ROI 门槛。';
+      else if(!s.plans.length) reason=s.config.threshold===null?'没有可追投的自选视频。':'没有生成视频组，请检查视频追投资格和 24 小时 ROI 门槛。';
       else reason='未选中任何组。请先核对已提交记录，再勾选。';
       setStatus(summary+reason,'warn');
     }
@@ -612,10 +676,11 @@
     const s=snapshot, create=s.mode==='create', n=workCount();
     if(create && n) {
       const c=s.config;
-      ui.rules.textContent='计划综合成本 > '+c.planCost+' 元 · 视频 ROI ≥ '+c.threshold+'\n每组 '+c.size+' 条 · 每计划最多 '+c.limit+' 组\n每组预算 ¥'+c.budget+' · 追投 '+c.hours+' 小时';
+      const roiRule=c.threshold===null?'不限 ROI（含暂无数据）':'视频 ROI ≥ '+c.threshold;
+      ui.rules.textContent='计划综合成本 > '+c.planCost+' 元 · '+roiRule+'\n每组 '+c.size+' 条 · 每计划最多 '+c.limit+' 组\n每组预算 ¥'+c.budget+' · 追投 '+c.hours+' 小时';
       ui.createBox.hidden=true; ui.recap.hidden=false;
     }
-    const stats=create?[['在投计划',s.runningPlanCount],['达成本门槛',s.planCount],['待创建组数',n]]:
+    const stats=create?[['已检查计划',s.checkedCount+'/'+s.total],['在投且达标',s.planCount],['待创建组数',n]]:
       [['已扫计划',s.planCount],['调控中任务',s.activeCount],['待删除任务',n]];
     ui.summary.hidden=false;
     ui.summary.replaceChildren(el('div',{class:'stats'+(create?'':' cleanStats')},
@@ -629,10 +694,11 @@
         const audit=el('details',{class:'item'});
         audit.append(el('summary',{},[
           el('b',{text:'计划成本筛选'}),
-          el('span',{text:s.planCount+'/'+s.runningPlanCount+' 条达标'}),
+          el('span',{text:'已查在投 '+s.runningPlanCount+' 条'}),
           icon('down')
         ]));
-        audit.append(el('small',{text:'仅扫描综合成本 > '+s.config.planCost+' 元的计划'}));
+        audit.append(el('small',{text:'仅扫描综合成本 > '+s.config.planCost+' 元的在投计划'}));
+        if(s.checkedCount<s.total) audit.append(el('small',{text:'已降至 ¥'+s.cutoff+'，剩余 '+(s.total-s.checkedCount)+' 条无需检查。'}));
         for(const p of s.costAudit) {
           const cost=Number.isFinite(p.cost)?'¥'+p.cost:
             (p.costRaw?'无法读取（'+p.costRaw.replace(/\s+/g,' ').slice(0,40)+'）':'无法读取');
@@ -645,7 +711,7 @@
       for(const p of s.plans) {
         const block=el('details',{class:'item'},[
           el('summary',{},[el('b',{text:p.name}),el('span',{text:p.groups.length+' 组'}),icon('down')]),
-          el('small',{text:'计划 ID '+p.id})
+          el('small',{text:'计划 ID '+p.id+(p.capped?' · 已达组数上限，另有 '+p.capped+' 条未入选':'')})
         ]);
         block.open=p===s.plans[0] || p.groups.some(g=>g.some(v=>attempted.has(attemptKey(p.id,v.id))));
         p.groups.forEach((group,i)=>{
@@ -660,7 +726,7 @@
           };
           const label=el('label',{class:'choose'},[toggle,el('b',{text:'第 '+(i+1)+' 组 · '+group.length+' 条视频'})]);
           if(prior) label.append(el('small',{text:'含本页已点提交的素材'}));
-          const rows=group.map(v=>el('div',{class:'row'},[v.id,el('b',{text:'ROI '+v.roi})]));
+          const rows=group.map(v=>el('div',{class:'row'},[v.id,el('b',{text:'ROI '+(v.roi??'—')})]));
           block.append(el('div',{class:'group'},[label,...rows]));
         });
         ui.summary.append(block);
@@ -677,12 +743,23 @@
   async function scanCreate(c) {
     const out=[],costAudit=[];
     let videoCount=0, planCount=0, runningPlanCount=0, skippedPlans=0, skippedVideos=0, costSkipped=0, missingCost=0;
-    let b=await setPlanPage(1);
+    let b=await startCostScan(), previous=Infinity, cutoff=null, capped=0;
+    const seen=new Set(), {total,size}=b;
     while (true) {
       const page=b.page;
+      requireOk(b.total===total && b.size===size,'计划数量或分页大小已变化，请重新扫描');
+      previous=checkDescending(b,previous);
       for (const row of b.rows) {
         guard();
-        if (!row.running) { skippedPlans++; continue; }
+        requireOk(!seen.has(row.id),'计划跨页重复，请重新扫描');
+        seen.add(row.id);
+        // 已核对降序。暂停计划也能确定成本分界，缺失值则不能。
+        if(Number.isFinite(row.cost) && row.cost<=c.planCost) cutoff=row.cost;
+        if (!row.running) {
+          skippedPlans++;
+          if(cutoff!==null) break;
+          continue;
+        }
         runningPlanCount++;
         const costPass=Number.isFinite(row.cost) && row.cost>c.planCost;
         costAudit.push({id:row.id,name:row.name,cost:row.cost,costRaw:row.costRaw,passes:costPass,listPage:page});
@@ -691,10 +768,10 @@
           setLog(ui.log.textContent+'计划 '+row.name+'（'+row.id+'）综合成本无法读取，跳过视频扫描。\n');
           continue;
         }
-        if(!costPass) { costSkipped++; continue; }
+        if(!costPass) { costSkipped++; break; }
         planCount++;
         setStatus('只读扫描第 '+planCount+' 条投放中的计划：'+row.name, '');
-        await openPlan({...row,listPage:page});
+        await openPlan(row,'create',c);
         try {
           await prepareList(row.id,'create');
           const rows=[];
@@ -702,18 +779,31 @@
             for (const v of part.rows) rows.push({...v,planId:row.id,planName:row.name});
           });
           requireOk(new Set(rows.map(v=>v.id)).size===rows.length,'计划内素材 ID 重复');
-          skippedVideos+=rows.filter(v=>!eligible(v,c)).length;
+          const ineligible=rows.filter(v=>!eligible(v,c)).length;
+          skippedVideos+=ineligible;
           const groups=groupVideos(rows,c);
-          videoCount+=groups.reduce((n,g)=>n+g.length,0);
-          if (groups.length) out.push({id:row.id,name:row.name,listPage:page,groups});
+          const count=groups.reduce((n,g)=>n+g.length,0), excess=rows.length-ineligible-count;
+          videoCount+=count;
+          capped+=excess;
+          if (groups.length) out.push({id:row.id,name:row.name,listPage:page,groups,capped:excess});
         } finally { await closePlan(); }
       }
       const now=await wait(()=>{const n=plans();return n.page===page?n:false;},'等待计划列表恢复',12000);
-      if (!now.next) break;
+      checkDescending(now);
+      // 投放中的金额可能增长。仅当计划身份、投放状态或成本筛选结果变化时停止。
+      const band=r=>r.cost===null?'missing':r.cost>c.planCost?'above':'below';
+      requireOk(now.total===total && now.size===size && now.rows.every((r,i)=>r.id===b.rows[i].id &&
+        r.running===b.rows[i].running && band(r)===band(b.rows[i])),'计划列表已变化，请重新扫描');
+      if(cutoff!==null || seen.size===total) break;
+      requireOk(now.next,'计划分页不完整，请重新扫描');
       click(now.next);
-      b=await wait(()=>{const n=plans();return n.page===page+1 && n.signature!==now.signature ? n:false;},'计划列表翻页',12000);
+      b=await wait(()=>{
+        const n=plans();
+        return n.page===page+1 && n.rows.every(r=>!seen.has(r.id)) && n;
+      },'等待下一页计划更新',12000,360);
     }
-    return {out,videoCount,planCount,runningPlanCount,skippedPlans,skippedVideos,costAudit,costSkipped,missingCost};
+    return {out,videoCount,planCount,runningPlanCount,skippedPlans,skippedVideos,costAudit,costSkipped,missingCost,
+      checkedCount:seen.size,total,cutoff,capped};
   }
   async function scanClean(c,allPlans) {
     const out=[]; let taskCount=0, activeCount=0, planCount=0;
@@ -761,7 +851,7 @@
           setLog(ui.log.textContent+'计划 '+planId+' 跳过'+issue+'。\n');
           continue;
         }
-        if(row.roi!==v.roi) setLog(ui.log.textContent+'视频 '+v.id+' 的 ROI 从 '+v.roi+' 变为 '+row.roi+'，仍达标。\n');
+        if(c.threshold!==null && row.roi!==v.roi) setLog(ui.log.textContent+'视频 '+v.id+' 的 ROI 从 '+v.roi+' 变为 '+row.roi+'，仍达标。\n');
         keep.add(v.id);
       }
     }
@@ -942,7 +1032,7 @@
       try {
         guard();
         setStatus('创建 '+total+'：'+title+'，复核 '+preview.length+' 条视频','');
-        await openPlan(plan);
+        await openPlan(plan,'create',runConfig);
         const first=await prepareList(plan.id,'create');
         const group=await recheckGroup(plan.id,preview,runConfig);
         skippedVideos+=preview.length-group.length;

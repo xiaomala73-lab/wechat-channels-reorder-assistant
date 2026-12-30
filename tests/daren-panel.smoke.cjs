@@ -75,8 +75,9 @@ function fixture({account,date,planCost=10}) {
         modal.innerHTML=`追投素材 已添加：${ids.length}/20 ${ids.map(id=>'素材ID：'+id).join(' ')}
           <input placeholder="请输入"><input min="0.5" max="24"><input placeholder="请输入任务名称，1-50个字符"><button>提交</button>`;
         modal.querySelector('button').onclick=()=>{
+          (window.submittedPlans??=[]).push(planId);
           window.actions.push(['create',ids,...[...modal.querySelectorAll('input')].slice(0,2).map(i=>i.value)]);
-          modal.remove(); const success=document.createElement('div');success.innerText='提交成功';document.body.append(success);
+          modal.remove(); const success=document.createElement('div');success.innerText=window.failSubmit?'请求失败':'提交成功';document.body.append(success);
         };
       };
       for(const icon of root.querySelectorAll('iconpark-icon')) icon.onclick=()=>{
@@ -91,7 +92,7 @@ function fixture({account,date,planCost=10}) {
 }
 
 // Split table, secondary cost text, non-plan rows and a short last page.
-function splitPlans() {
+function splitPlans(resumeTest=false) {
   const main=document.querySelector('main'), body=main.querySelector('table');
   const template=body.querySelector('tbody tr'), open=template.querySelector('a').onclick;
   const head=document.createElement('table');
@@ -103,6 +104,11 @@ function splitPlans() {
   window.sortClicks=0;
   window.pages=[];
   const th=head.rows[0].cells[8];
+  if(resumeTest) {
+    costs.splice(0,costs.length,...Array.from({length:12},(_,i)=>String(20-i)),'0');
+    th.setAttribute('aria-sort','descending');
+    window.videos.splice(1);
+  }
   th.innerHTML+='<span class="aurora-qc-table-column-sorter-down"> </span>';
   th.firstElementChild.style.cssText='display:inline-block;width:10px;height:10px';
   th.onclick=()=>{
@@ -113,17 +119,33 @@ function splitPlans() {
   };
   function render(page) {
     pager.innerHTML='<span class="aurora-qc-pagination-total-text">共 67 条</span><span class="aurora-qc-pagination-item-active">'+page+'</span> 10 条/页';
+    if(window.numberedPage) {
+      const target=page===1?2:1;
+      const number=document.createElement('li');
+      number.className='aurora-qc-pagination-item-'+target;
+      number.textContent=String(target);
+      number.onclick=()=>{window.pages.push('direct '+target);render(target);};
+      pager.append(number);
+    }
     for(const [direction,step] of [['prev',-1],['next',1]]) {
       if(page+step<1 || page+step>7) continue;
       const button=document.createElement('li');
       button.innerHTML='<span class="aurora-qc-pagination-'+direction+'">'+direction+'</span>';
-      button.onclick=()=>{window.pages.push(page+step);render(page+step);};
+      button.onclick=()=>{
+        window.pages.push(page+step);
+        if(window.freezePage===page+step) return;
+        if(window.loseClick) { window.loseClick=false;return; }
+        if(window.slowPage) {
+          pager.querySelector('.aurora-qc-pagination-item-active').innerText=String(page+step);
+          setTimeout(()=>render(page+step),600);
+        } else render(page+step);
+      };
       pager.append(button);
     }
     body.innerHTML='<tbody><tr><td></td></tr><tr data-row-key="summary"><td>共67条计划</td></tr></tbody>';
     for(let i=(page-1)*10;i<Math.min(67,page*10);i++) {
       // Keep these IDs distinct from the earlier simulated submissions.
-      const row=body.tBodies[0].insertRow(), id=String(3001+i);
+      const row=body.tBodies[0].insertRow(), id=String(window.overlap && i===19?3010:3001+i);
       row.dataset.rowKey=id;
       const value=th.getAttribute('aria-sort')==='descending'?costs[i]:i;
       row.innerHTML='<td></td>'+template.cells[0].outerHTML.replaceAll('1001',id)+
@@ -131,7 +153,72 @@ function splitPlans() {
       row.querySelector('a').onclick=open;
     }
   }
+  window.renderPlans=render;
   render(1);
+}
+
+async function testResume(context,url,account,date) {
+  const page=await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(url);
+  await page.evaluate(fixture,{account,date});
+  await page.evaluate(splitPlans,true);
+  // Shorten only the pagination timers, leaving all submission and selection checks intact.
+  await page.addScriptTag({content:source.replace('PAGE_WAIT=20000, PAGE_RETRY=8000','PAGE_WAIT=1800, PAGE_RETRY=360')});
+  const panel=page.locator('#qc-daren-chase-root');
+  const scan=panel.locator('.actions button').nth(1),execute=panel.locator('.actions button').last();
+  const resume=panel.locator('.resume'),status=()=>panel.locator('.status').textContent();
+  async function run(btn) {
+    await btn.click({timeout:3000});
+    await panel.locator('.stop').waitFor({state:'hidden',timeout:60000});
+  }
+  await panel.locator('.launch').click();
+  await page.evaluate(()=>window.loseClick=true);
+  await run(scan);
+  assert.deepEqual(await page.evaluate(()=>pages),[2,2]);
+  assert.equal(await execute.textContent(),'确认创建 12 组');
+  await panel.locator('.summary details').last().locator('summary').click();
+  await panel.locator('.choose input').last().uncheck();
+  await page.evaluate(()=>{ window.pages=[]; window.freezePage=2; });
+  await run(execute);
+  const firstTen=Array.from({length:10},(_,i)=>String(3001+i));
+  assert.deepEqual(await page.evaluate(()=>submittedPlans),firstTen);
+  assert.match(await status(),/已成功 10 组，剩余 1 组.*3011.*未提交/);
+  assert.match(await panel.locator('.summary').textContent(),/预算合计 ¥100/);
+  assert(await resume.isEnabled()); assert(await execute.isDisabled());
+  assert.deepEqual(await page.evaluate(()=>pages),[1,2,2]);
+  await run(resume);
+  assert.deepEqual(await page.evaluate(()=>submittedPlans),firstTen);
+  assert(await resume.isEnabled());
+  await page.evaluate(()=>{ window.pages=[]; window.freezePage=0; window.slowPage=true; window.overlap=true; });
+  await run(resume);
+  assert.deepEqual(await page.evaluate(()=>pages),[2]);
+  assert.deepEqual(await page.evaluate(()=>submittedPlans),[...firstTen,'3011']);
+  assert.match(await status(),/已确认提交 11\/11 组/);
+  assert(await resume.isHidden()); assert(await execute.isDisabled());
+  assert.equal((await panel.locator('.log').textContent()).match(/已确认提交成功/g).length,11);
+  await page.evaluate(()=>{window.slowPage=false; window.overlap=false;window.renderPlans(1);});
+  await run(scan);
+  assert.equal(await execute.textContent(),'确认创建 1 组');
+  await page.evaluate(()=>{window.freezePage=2; window.renderPlans(1);});
+  await run(execute);
+  assert(await resume.isEnabled());
+  await panel.locator('.recap button').click();
+  await panel.locator('input[aria-label^="每组预算"]').fill('101');
+  assert(await resume.isHidden()); assert(await execute.isDisabled());
+  await page.evaluate(()=>{window.freezePage=0;window.numberedPage=true;window.pages=[];window.renderPlans(1);});
+  await run(scan);
+  assert.deepEqual(await page.evaluate(()=>pages),['direct 2']);
+  await page.evaluate(()=>window.failSubmit=true);
+  await run(execute);
+  assert.match(await status(),/提交结果不明确/);
+  assert(await resume.isHidden()); assert(await execute.isDisabled());
+  assert.deepEqual(await page.evaluate(()=>submittedPlans),[...firstTen,'3011','3012']);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS lost click, ten successes, repeated pause, slow overlapping page, resume, exclusions, parameter reset, ambiguous submission');
 }
 
 (async()=>{
@@ -357,7 +444,7 @@ function splitPlans() {
     assert.match(await status(),/未读到综合成本/);
     assert(await execute.isDisabled());
     await page.setViewportSize({width:1100,height:840});
-    await page.evaluate(splitPlans);
+    await page.evaluate(splitPlans,false);
     await page.evaluate(()=>window.openedPlans=[]);
     await planCost.fill('1'); await threshold.fill('0.5'); await run(scan);
     assert.match(await status(),/已检查 2\/67 条.*成本达标 1 条.*提前停止/);
@@ -432,5 +519,6 @@ function splitPlans() {
     assert.deepEqual(errors,[]);
     console.log('PASS cost sorting, early stop in 67 plans, missing and duplicate costs, optional ROI, group caps, offline execution');
     console.log('PASS offline panel, validation, preview, expiry, modes, grouped creation, task deletion, small screens');
+    await testResume(context,targetUrl,account,date);
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -3,7 +3,7 @@
 // @namespace    local.qianchuan.daren.chase
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
-// @version      0.2.8
+// @version      0.2.9
 // @description  按综合成本降序扫描，视频24小时ROI留空时纳入全部可追投自选视频。创建和清理分别预览确认。
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
@@ -190,10 +190,11 @@
         cost:parsePlanCost(costRaw),costRaw,link,listPage:page};
     });
     requireOk(page && total && size && rows.length===Math.min(size,total-(page-1)*size),'等待计划列表加载');
+    requireOk(new Set(rows.map(r=>r.id)).size===rows.length,'计划列表出现重复 ID');
     const costHeader=header.cells[costIndex];
     const sort=costOrder(costHeader);
     const b=paged(rows,pager,page,total,'.aurora-qc-pagination-prev','.aurora-qc-pagination-next');
-    return {...b,costHeader,sort,size,signature:sort+b.signature};
+    return {...b,pager,costHeader,sort,size,signature:sort+b.signature};
   }
   function costOrder(th) {
     if(!th) return 'none';
@@ -259,7 +260,7 @@
     requireOk(!txt(d).includes('加载中...'),'数据加载中');
     const head=one('.main-vmok-plugin-table__head-wrapper table',d,'数据表头');
     const headers=[...head.rows[0].cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,''));
-    const needRoi=mode!=='create' || (job==='execute'?runConfig:config).threshold!==null;
+    const needRoi=mode!=='create' || (job==='scan'?config:runConfig).threshold!==null;
     const required=mode==='create'?['视频']:['任务名称',COST,TASK];
     if(mode==='create' && needRoi) required.push(VIDEO);
     for (const name of required) unique(headers.filter(x=>x===name),name);
@@ -442,6 +443,7 @@
     field('low','任务 ROI 门槛','','调控 1 小时净成交综合营销 ROI',0,null,'any','<')
   ]),hint('仅删除调控中的追投任务，包含手动创建的任务。\n原视频和达人计划均保留。'));
   ui.scan=button('primary','scan','只读扫描预览');
+  ui.resume=el('button',{class:'primary resume',hidden:'',disabled:'',text:'继续本轮','aria-describedby':'qc-status'});
   ui.execute=el('button',{'aria-describedby':'qc-status',disabled:''});
   ui.stop=button('stop','stop','停止');
   ui.status=el('div',{class:'status',id:'qc-status',role:'status','aria-live':'polite'});
@@ -456,7 +458,7 @@
     ui.inputs.threshold.focus({preventScroll:true});
   };
   ui.body=el('div',{class:'body'},[ui.recap,ui.createBox,ui.cleanBox,ui.summary,ui.history]);
-  const footer=el('div',{class:'footer'},[ui.status,el('div',{class:'actions'},[ui.stop,ui.scan,ui.execute])]);
+  const footer=el('div',{class:'footer'},[ui.status,el('div',{class:'actions'},[ui.stop,ui.scan,ui.resume,ui.execute])]);
   ui.panel.append(head,tabs,ui.body,footer); shadow.append(ui.launch,ui.panel);
   const PREVIEW_TTL=30*60*1000;
   let expiryTimer,job='';
@@ -478,7 +480,7 @@
       .filter(({group})=>!s.excluded.has(group));
   }
   function workCount() {
-    if(!snapshot || snapshot.mode!==currentMode) return 0;
+    if(!snapshot || snapshot.paused || snapshot.mode!==currentMode) return 0;
     return currentMode==='create'?selectedGroups(snapshot).length:snapshot.tasks.length;
   }
   function validationError() {
@@ -505,9 +507,12 @@
     const create=currentMode==='create', n=workCount(), valid=!validationError();
     const ready=!busy && valid && n>0 && Date.now()-snapshot.createdAt<PREVIEW_TTL;
     ui.scan.disabled=busy||!valid;
-    ui.scan.className=ready?'':'primary';
+    const paused=snapshot?.paused;
+    ui.resume.hidden=busy || !paused;
+    ui.resume.disabled=busy || !paused || !create || !valid || Date.now()-snapshot.createdAt>=PREVIEW_TTL;
+    ui.scan.className=ready||paused?'':'primary';
     ui.scan.replaceChildren(icon(busy?'spin':'scan'),busy?(job==='scan'?'正在扫描':'正在执行'):(snapshot?'重新扫描':'只读扫描预览'));
-    ui.execute.disabled=!ready; ui.execute.hidden=busy;
+    ui.execute.disabled=!ready; ui.execute.hidden=busy || !!paused;
     ui.execute.className=ready?(create?'primary':'danger'):'';
     ui.execute.replaceChildren(icon(ready?(create?'ok':'trash'):'lock'),
       create?'确认创建'+(ready?' '+n+' 组':''):'确认删除'+(ready?' '+n+' 条':''));
@@ -547,38 +552,71 @@
   selectMode('create');
 
 
-  async function gotoMainPage(target) {
-    let b=plans();
-    requireOk(Number.isInteger(target) && target>=1 && target<=Math.max(1,Math.ceil(b.total/10)),'计划页码越界');
+  class PageTimeout extends Error {}
+  const PAGE_WAIT=20000, PAGE_RETRY=8000;
+  function pageNumberButton(b,target) {
+    const links=all('.aurora-qc-pagination-item-'+target,b.pager).filter(e=>txt(e)===String(target) && !off(e));
+    return links.length===1?links[0]:null;
+  }
+  async function turnPlanPage(b,target) {
+    const direct=pageNumberButton(b,target);
+    const step=Math.sign(target-b.page), expected=direct?target:b.page+step;
+    const label='计划列表第 '+b.page+' → '+expected+' 页';
+    const before=new Set(b.rows.map(r=>r.id));
+    const button=direct || (step>0?b.next:b.prev);
+    requireOk(button,label+'无法翻页');
+    const start=Date.now();
+    let moved=false, retried=false, observed=b.page;
+    click(button);
+    try {
+      return await wait(()=>{
+        const n=plans();
+        observed=n.page;
+        const changed=n.rows.some(r=>!before.has(r.id));
+        if(n.page!==b.page || changed) moved=true;
+        // 只在页码和整页 ID 都没变时补一次导航。已切页时绝不再点下一页。
+        if(!moved && !retried && Date.now()-start>=PAGE_RETRY) {
+          const retry=pageNumberButton(n,expected) || (expected===b.page+step && (step>0?n.next:n.prev));
+          if(retry && visible(retry) && !off(retry)) {
+            retried=true;
+            setLog(ui.log.textContent+label+' 未响应，重新请求翻页一次。\n');
+            click(retry);
+          }
+        }
+        if(n.page!==expected || !changed) return false;
+        // 成本实时变化、相邻页有少量重复 ID 时仍能定位。扫描另行检查跨页重复。
+        return {...n,signature:[n.page,n.sort,n.total,n.size,...n.rows.map(r=>r.id)].join('|')};
+      },label,PAGE_WAIT,360);
+    } catch(e) {
+      listGuard();
+      throw new PageTimeout(e.message+'（最近读到第 '+observed+' 页）');
+    }
+  }
+  async function setPlanPage(target,planId='') {
+    let b;
+    try { b=await wait(plans,'等待计划列表',12000); }
+    catch(e) { listGuard(); throw new PageTimeout(e.message); }
     let steps=0;
     while (b.page!==target) {
-      requireOk(++steps<=500,'翻页次数异常');
-      const direction=b.page<target?1:-1, button=direction>0?b.next:b.prev;
-      requireOk(button,direction>0?'计划列表没有下一页':'计划列表没有上一页');
-      const page=b.page;
-      click(button);
-      b=await wait(()=>{const n=plans();return n.page===page+direction?n:false;},'计划列表翻页',10000);
-    }
-    return b;
-  }
-  async function setPlanPage(target) {
-    let b=await wait(()=>plans(),'等待计划列表',12000); let steps=0;
-    while (b.page!==target) {
+      if(planId && b.rows.some(r=>r.id===planId)) return b;
+      requireOk(target>=1 && target<=Math.ceil(b.total/b.size),'计划页码已变化，请重新扫描');
       requireOk(++steps<=500,'计划翻页次数异常');
-      const first=target===1 && all('.aurora-qc-pagination .aurora-qc-pagination-item-1').find(e=>txt(e)==='1');
-      const direction=b.page<target?1:-1, button=first || (direction>0?b.next:b.prev), old=b.page;
-      requireOk(button,'计划列表无法向目标页翻页');
-      const priorIds=new Set(b.rows.map(r=>r.id));
-      click(button);
-      b=await wait(()=>{
-        const n=plans();
-        return n.page===(first?1:old+direction) && n.rows.every(r=>!priorIds.has(r.id)) && n;
-      },'计划列表翻页',10000,240);
+      b=await turnPlanPage(b,target);
     }
     return b;
   }
   async function openPlan(plan,mode='create',c=config) {
-    const b=await setPlanPage(plan.listPage);
+    const locating=mode==='create' && (job==='execute' || job==='resume');
+    let b=await setPlanPage(plan.listPage,locating?plan.id:'');
+    if(locating && !b.rows.some(r=>r.id===plan.id)) {
+      // 实时成本可能使目标计划移至相邻页。只按原计划 ID 定位，绝不按行号替换。
+      const pages=Math.ceil(b.total/b.size);
+      for(const page of [plan.listPage-1,plan.listPage+1]) {
+        if(page<1 || page>pages) continue;
+        b=await setPlanPage(page,plan.id);
+        if(b.rows.some(r=>r.id===plan.id)) break;
+      }
+    }
     const row=unique(b.rows.filter(r=>r.id===plan.id),'目标计划 '+plan.id);
     if(mode==='create') {
       checkDescending(b);
@@ -795,12 +833,8 @@
       requireOk(now.total===total && now.size===size && now.rows.every((r,i)=>r.id===b.rows[i].id &&
         r.running===b.rows[i].running && band(r)===band(b.rows[i])),'计划列表已变化，请重新扫描');
       if(cutoff!==null || seen.size===total) break;
-      requireOk(now.next,'计划分页不完整，请重新扫描');
-      click(now.next);
-      b=await wait(()=>{
-        const n=plans();
-        return n.page===page+1 && n.rows.every(r=>!seen.has(r.id)) && n;
-      },'等待下一页计划更新',12000,360);
+      b=await turnPlanPage(now,page+1);
+      requireOk(b.rows.every(r=>!seen.has(r.id)),'计划跨页重复，请重新扫描');
     }
     return {out,videoCount,planCount,runningPlanCount,skippedPlans,skippedVideos,costAudit,costSkipped,missingCost,
       checkedCount:seen.size,total,cutoff,capped};
@@ -1019,23 +1053,57 @@
   }
 
 
-  async function executeCreate(snap) {
-    let done=0,total=0,skippedVideos=0;
+  function showPaused(snap,run,reason) {
+    const pending=run.queue.slice(run.index);
+    const {plan,gi}=pending[0];
+    const budget=(pending.length*snap.config.budget).toLocaleString('zh-CN');
+    snap.paused=run;
+    ui.createBox.hidden=true;
+    ui.recap.hidden=false;
+    ui.summary.hidden=false;
+    const list=el('details',{class:'item'},[
+      el('summary',{},[el('b',{text:'剩余 '+pending.length+' 组'}),el('span',{text:'预算合计 ¥'+budget}),icon('down')])
+    ]);
+    for(const item of pending) {
+      list.append(el('small',{text:'计划 '+item.plan.id+' · 第 '+(item.gi+1)+' 组 · 素材 '+item.group.map(v=>v.id).join('、')}));
+    }
+    const until=new Date(snap.createdAt+PREVIEW_TTL).toLocaleTimeString('zh-CN',{hour12:false});
+    ui.summary.replaceChildren(list,el('div',{class:'hint',text:'可继续至 '+until+'。重新扫描、改参数、切换模式或刷新会清除进度。'}));
+    ui.body.scrollTop=0;
+    const message='翻页暂停，已成功 '+run.done+' 组，剩余 '+pending.length+' 组。计划 '+plan.id+' 第 '+(gi+1)+' 组未提交。';
+    setLog(ui.log.textContent+message+reason+'\n');
+    setStatus(message+'核对后点「继续本轮」，将实际创建追投。','warn');
+  }
+  async function executeCreate(snap,run) {
     runConfig={...snap.config};
-    const now=new Date(), stamp=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0'),String(now.getHours()).padStart(2,'0'),String(now.getMinutes()).padStart(2,'0'),String(now.getSeconds()).padStart(2,'0')].join('');
-    runStamp=stamp;
-    setLog('开始创建。勾选前跳过不再达标的视频，每组仅提交一次。\n');
-    for (const {plan,group:preview,gi} of selectedGroups(snap)) {
-      total++;
+    if(!run) {
+      const now=new Date();
+      runStamp=[now.getFullYear(),now.getMonth()+1,now.getDate(),now.getHours(),now.getMinutes(),now.getSeconds()].map(n=>String(n).padStart(2,'0')).join('');
+      run={queue:selectedGroups(snap),index:0,done:0,skippedVideos:0};
+      setLog('开始创建。勾选前跳过不再达标的视频，每组仅提交一次。\n');
+    } else {
+      setLog(ui.log.textContent+'继续本轮，从第 '+(run.index+1)+' 组开始复核。\n');
+    }
+    for (;run.index<run.queue.length;run.index++) {
+      const {plan,group:preview,gi}=run.queue[run.index], total=run.index+1;
       const title='计划 '+plan.name+'（'+plan.id+'）第 '+(gi+1)+' 组';
       let confirmed=false, submitted=false;
       try {
         guard();
-        setStatus('创建 '+total+'：'+title+'，复核 '+preview.length+' 条视频','');
-        await openPlan(plan,'create',runConfig);
+        setStatus('创建 '+total+'/'+run.queue.length+'：'+title+'，复核 '+preview.length+' 条视频','');
+        // 只有打开计划前的列表定位超时可续跑。提交及其后的任何异常都不会走到此分支。
+        try {
+          await openPlan(plan,'create',runConfig);
+        } catch(e) {
+          if(!(e instanceof PageTimeout) || stopped || snapshot!==snap ||
+             Date.now()-snap.createdAt>=PREVIEW_TTL || all('.ad-detail-wrapper,.assist-task-modal,.main-vmok-plugin-modal').length) throw e;
+          listGuard();
+          showPaused(snap,run,e.message);
+          return null;
+        }
         const first=await prepareList(plan.id,'create');
         const group=await recheckGroup(plan.id,preview,runConfig);
-        skippedVideos+=preview.length-group.length;
+        run.skippedVideos+=preview.length-group.length;
         if(!group.length) {
           setLog(ui.log.textContent+title+' 无达标视频，整组跳过，未提交。\n');
           await closePlan();
@@ -1050,7 +1118,7 @@
         requireOk(audit.acceptedIds.length>0,'平台未接受本组视频，未提交');
         const name=('达人追投_'+runStamp+'_'+plan.id+'_'+(gi+1)).slice(0,50);
         await submitOnce(modal,runConfig,name,audit,batch);
-        confirmed=true; done++;
+        confirmed=true; run.done++;
         const skipped=audit.skippedIds.length?'；平台过滤 '+audit.skippedIds.join('、')+'，未补位':'';
         setLog(ui.log.textContent+title+' 已确认提交成功，素材 ID '+audit.acceptedIds.join('、')+'，'+name+skipped+'\n');
         await clearAfterSuccess(batch);
@@ -1059,11 +1127,11 @@
         submitted=!!e.maybeSubmitted;
         if (submitted) setLog(ui.log.textContent+'第 '+total+' 组已点击提交，但结果未确认：'+e.message+'\n请人工核对任务，不要重复点击。\n');
         if (confirmed) throw new Error(title+'已确认提交成功，但后续清空勾选或收起详情失败：'+e.message);
-        const progress=done?'本轮已有 '+done+' 组提交成功，请勿重复创建。':'';
+        const progress=run.done?'本轮已有 '+run.done+' 组提交成功，请勿重复创建。':'';
         throw new Error(progress+title+'：'+e.message+(submitted?'（提交结果不明确，请人工核对）':'（本组未提交）'));
       }
     }
-    return {done,total,skippedVideos};
+    return {done:run.done,total:run.queue.length,skippedVideos:run.skippedVideos};
   }
   async function listAllPlans() {
     let all=[], b=await setPlanPage(1), pages=0;
@@ -1071,8 +1139,7 @@
       requireOk(++pages<500,'计划列表页数异常');
       all.push(...b.rows.map(r=>({...r,listPage:b.page})));
       if (!b.next) break;
-      const page=b.page, sig=b.signature; click(b.next);
-      b=await wait(()=>{const n=plans();return n.page===page+1 && n.signature!==sig ? n:false;},'读取计划列表',12000);
+      b=await turnPlanPage(b,b.page+1);
     }
     requireOk(new Set(all.map(p=>p.id)).size===all.length,'计划 ID 重复');
     return all;
@@ -1154,15 +1221,21 @@
     expiryTimer=setTimeout(expirePreview,PREVIEW_TTL+10);
     ui.body.scrollTop=0;
   }
-  async function performExecute() {
+  async function performExecute(resume=false) {
     guard(); listGuard();
-    requireOk(workCount()>0,'请先按当前设置完成只读扫描预览');
+    const run=resume?snapshot?.paused:null;
+    if(resume) {
+      requireOk(run && snapshot.mode==='create' && currentMode==='create' && run.index<run.queue.length,'本轮进度已失效，请重新扫描');
+      requireOk(Object.keys(snapshot.config).every(k=>snapshot.config[k]===config[k]),'参数发生变化，请重新扫描');
+      requireOk(!all('.ad-detail-wrapper,.assist-task-modal,.main-vmok-plugin-modal').length,'请核对并关闭页面中的详情或弹窗');
+    } else requireOk(workCount()>0,'请先按当前设置完成只读扫描预览');
     requireOk(Date.now()-snapshot.createdAt<PREVIEW_TTL,'预览超过 30 分钟，请重新扫描');
     const snap=snapshot, mode=snap.mode;
     validate(snap.config,mode);
     runConfig={...snap.config};
     if (mode==='create') {
-      const r=await executeCreate(snap);
+      const r=await executeCreate(snap,run);
+      if(!r) return;
       const skipped=r.skippedVideos?'复核跳过 '+r.skippedVideos+' 条视频，详见运行记录。':'可在「调控 → 素材追投」核对任务。';
       setStatus('已确认提交 '+r.done+'/'+r.total+' 组。'+skipped,r.skippedVideos?'warn':'ok');
     } else {
@@ -1175,17 +1248,18 @@
     if (busy) return;
     job=kind; busy=true; stopped=false; refreshButtons();
     try {
-      if (kind==='scan') await performScan(); else await performExecute();
+      if (kind==='scan') await performScan(); else await performExecute(kind==='resume');
     } catch(e) {
       discardPreview();
       const message=(kind==='scan'?'扫描中止：':'执行中止：')+e.message;
       setStatus(message+(kind==='scan'?'。请检查后重新扫描。':'。请核对运行记录，不会自动重试。'),'err');
       setLog(ui.log.textContent+message+'\n');
     } finally {
-      busy=false; stopped=false; job=''; refreshButtons();
+      busy=false; stopped=false; job=''; expirePreview(); refreshButtons();
     }
   }
   ui.scan.onclick=()=>exclusive('scan');
+  ui.resume.onclick=()=>exclusive('resume');
   ui.execute.onclick=()=>exclusive('execute');
 
   // 保留目标账户内的首次自动定位。其他账户或未指定账户的页面不展示助手、不跳转。

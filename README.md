@@ -69,7 +69,7 @@ Windows 正式运行时，直播调速首轮从计划行的「一键调速 +」�
 | 千川总控 | [v0.2.0](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-orchestrator-windows.user.js) | — |
 | 直播定时调速 | [v1.3.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-live-speed-windows.user.js) | [v1.2.16](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-live-speed-android.user.js) |
 | 调控 | [v0.2.4](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-task-governor-windows.user.js) | [v0.1.24](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-task-governor-android.user.js) |
-| 达人追投（商品自选） | [v0.2.8 安装](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js) · [说明](qianchuan-daren-chase-README.md) | — |
+| 达人追投（商品自选） | [v0.2.9 安装](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js) · [说明](qianchuan-daren-chase-README.md) | — |
 | 素材追投 | [v0.5.6](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-chase-windows.user.js) | [v0.4.46](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-chase-android.user.js) |
 | 零消耗素材清理 | [v1.1.9](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-zero-cost-cleaner-windows.user.js) | [v1.1.10](https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/main/qianchuan-zero-cost-cleaner-android.user.js) |
 
@@ -149,7 +149,7 @@ Windows `v0.1.17` / 安卓 `v0.1.22` 在「筛选条件」里新增独立按钮�
 
 ## 千川达人追投助手
 
-独立版 [v0.2.8 脚本](qianchuan-daren-chase.user.js) · [使用说明](qianchuan-daren-chase-README.md)。创建预览按综合成本降序扫描，遇到不高于门槛的金额即停止。视频 ROI 留空时，全部可追投自选视频参与分组，仍受每计划组数上限限制。
+独立版 [v0.2.9 脚本](qianchuan-daren-chase.user.js) · [使用说明](qianchuan-daren-chase-README.md)。创建预览按综合成本降序扫描，遇到不高于门槛的金额即停止。视频 ROI 留空时，全部可追投自选视频参与分组，仍受每计划组数上限限制。创建时计划列表翻页超时，可在原预览有效期内点「继续本轮」。创建时计划列表翻页超时，可在原预览有效期内点「继续本轮」。
 
 ## 本地验证
 

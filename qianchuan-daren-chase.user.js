@@ -3,8 +3,8 @@
 // @namespace    local.qianchuan.daren.chase
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
-// @version      0.2.9
-// @description  按综合成本降序扫描，视频24小时ROI留空时纳入全部可追投自选视频。创建和清理分别预览确认。
+// @version      0.2.10
+// @description  按综合成本降序扫描，创建时视频 ROI 可留空，清理时仅检查计划综合成本大于 0 元的追投任务。分别预览确认。
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
 // @run-at       document-idle
@@ -47,7 +47,9 @@
     // 同一格可显示「267.68」和「基础 251.94」。主值缺失时不能用基础金额代替。
     const parts=String(raw ?? '').trim().split(/\s*基础\s*/);
     if(parts.length>2 || (parts.length===2 && !/^[-—]$/.test(parts[1]) && numeric(parts[1])===null)) return null;
-    return numeric(parts[0]);
+    const negative=parts[0].startsWith('-');
+    const amount=numeric(negative?parts[0].slice(1):parts[0]);
+    return negative && amount!==null ? -amount : amount;
   }
   function validate(c, mode) {
     for (const [field,title,min,max,step] of mode === 'create' ?
@@ -167,7 +169,7 @@
     const total=numeric(txt(one('.aurora-qc-pagination-total-text',pager)).match(/共\s*([\d,]+)\s*条/)?.[1]);
     const page=numeric(txt(one('.aurora-qc-pagination-item-active',pager)));
     const size=numeric(txt(pager).match(/(\d+)\s*条\s*\/\s*页/)?.[1]);
-    // 表头和虚拟滚动表体可能分属两个 table。清理任务不要求计划成本列可见。
+    // 表头和虚拟滚动表体可能分属两个 table。
     const nodes=all('tr[data-row-key]').filter(r=>/^\d+$/.test(r.dataset.rowKey));
     const {header,headers}=unique(all('table thead tr')
       .map(header=>({header,headers:[...header.cells].map(e=>txt(e).replace(/\s+|[（(]元[）)]/g,''))}))
@@ -176,7 +178,7 @@
     requireOk(!all('.aurora-qc-spin-spinning, [aria-busy="true"]',wrapper).length,'等待计划列表刷新');
     const statusIndex=unique(headers.map((name,i)=>name==='投放状态'?i:-1).filter(i=>i>=0),'投放状态列');
     const costIndexes=headers.map((name,i)=>name===PLAN_COST?i:-1).filter(i=>i>=0);
-    // 清理模式不依赖计划成本。创建模式遇到缺列或重复列时按无法读取处理。
+    // 缺列或重复列时不猜测计划成本。
     const costIndex=costIndexes.length===1?costIndexes[0]:-1;
     const rows=nodes.map(r=>{
       const id=r.dataset.rowKey;
@@ -441,7 +443,7 @@
   ui.cleanBox.append(el('div',{class:'grid'},[
     field('cost','调控综合成本','元','成本和 ROI 需同时达标',0,null,'any','≥'),
     field('low','任务 ROI 门槛','','调控 1 小时净成交综合营销 ROI',0,null,'any','<')
-  ]),hint('仅删除调控中的追投任务，包含手动创建的任务。\n原视频和达人计划均保留。'));
+  ]),hint('仅检查计划综合成本 > 0 元的计划，含已暂停计划。按成本降序，遇到 0 元即停止。\n只删除符合条件的调控中追投任务，含手动创建的任务。保留原视频和主计划。'));
   ui.scan=button('primary','scan','只读扫描预览');
   ui.resume=el('button',{class:'primary resume',hidden:'',disabled:'',text:'继续本轮','aria-describedby':'qc-status'});
   ui.execute=el('button',{'aria-describedby':'qc-status',disabled:''});
@@ -621,6 +623,10 @@
     if(mode==='create') {
       checkDescending(b);
       requireOk(row.running && Number.isFinite(row.cost) && row.cost>c.planCost,'计划投放状态或综合成本已变化，请重新扫描');
+    } else if(!Number.isFinite(row.cost) || row.cost<=0) {
+      // 每次打开清理详情前重新读取主计划成本，包括确认删除后定位任务时。
+      if(job==='execute') return null;
+      throw new Error('计划 '+row.id+' 综合成本已变化或无法读取，请重新扫描');
     }
     click(row.link);
     return await wait(()=>detail(plan.id,mode,false), '打开计划 '+plan.id, 15000);
@@ -719,10 +725,15 @@
       ui.createBox.hidden=true; ui.recap.hidden=false;
     }
     const stats=create?[['已检查计划',s.checkedCount+'/'+s.total],['在投且达标',s.planCount],['待创建组数',n]]:
-      [['已扫计划',s.planCount],['调控中任务',s.activeCount],['待删除任务',n]];
+      [['已查详情',s.planCount],['调控中任务',s.activeCount],['待删除任务',n]];
     ui.summary.hidden=false;
     ui.summary.replaceChildren(el('div',{class:'stats'+(create?'':' cleanStats')},
       stats.map(([label,value])=>el('div',{},[el('b',{text:value}),label]))));
+    if(!create) {
+      const stop=s.cutoff===null?'':' · 降至 ¥'+s.cutoff+' 停止';
+      const missing=s.missingCost?' · 成本缺失跳过 '+s.missingCost+' 条':'';
+      ui.summary.append(el('div',{class:'sub',text:'列表已检查 '+s.checkedCount+'/'+s.total+' 条'+stop+missing}));
+    }
     const until=new Date(s.createdAt+PREVIEW_TTL).toLocaleTimeString('zh-CN',{hour12:false});
     ui.summary.append(el('div',{class:'row previewTitle'},[
       el('b',{text:create?'分组明细':'待删除追投任务'}),el('span',{class:'sub',text:'预览有效至 '+until})
@@ -773,16 +784,17 @@
     else for(const t of s.tasks) {
       ui.summary.append(el('div',{class:'item'},[
         el('b',{text:t.name||'追投任务'}),el('small',{text:'任务 ID '+t.id+' · '+t.status}),
-        el('small',{text:'所属计划 '+t.planName+'（'+t.planId+'）'}),
+        el('small',{text:'所属计划 '+t.planName+'（'+t.planId+'） · 计划综合成本 ¥'+t.planCost}),
         el('div',{class:'group row'},[el('span',{text:'调控综合成本 ¥'+t.cost}),el('span',{text:'1 小时 ROI '+t.roi})])
       ]));
     }
   }
-  async function scanCreate(c) {
-    const out=[],costAudit=[];
-    let videoCount=0, planCount=0, runningPlanCount=0, skippedPlans=0, skippedVideos=0, costSkipped=0, missingCost=0;
-    let b=await startCostScan(), previous=Infinity, cutoff=null, capped=0;
+  async function scanByPlanCost(mode,c,visit) {
+    const create=mode==='create', threshold=create?c.planCost:0, costAudit=[];
+    let planCount=0, runningPlanCount=0, skippedPlans=0, costSkipped=0, missingCost=0;
+    let b=await startCostScan(), previous=Infinity, cutoff=null;
     const seen=new Set(), {total,size}=b;
+    const band=r=>r.cost===null?'missing':r.cost>threshold?'above':'below';
     while (true) {
       const page=b.page;
       requireOk(b.total===total && b.size===size,'计划数量或分页大小已变化，请重新扫描');
@@ -792,71 +804,70 @@
         requireOk(!seen.has(row.id),'计划跨页重复，请重新扫描');
         seen.add(row.id);
         // 已核对降序。暂停计划也能确定成本分界，缺失值则不能。
-        if(Number.isFinite(row.cost) && row.cost<=c.planCost) cutoff=row.cost;
-        if (!row.running) {
+        if(band(row)==='below') cutoff=row.cost;
+        if (create && !row.running) {
           skippedPlans++;
           if(cutoff!==null) break;
           continue;
         }
-        runningPlanCount++;
-        const costPass=Number.isFinite(row.cost) && row.cost>c.planCost;
-        costAudit.push({id:row.id,name:row.name,cost:row.cost,costRaw:row.costRaw,passes:costPass,listPage:page});
+        if(row.running) runningPlanCount++;
+        if(create) costAudit.push({id:row.id,name:row.name,cost:row.cost,costRaw:row.costRaw,passes:band(row)==='above',listPage:page});
         if(!Number.isFinite(row.cost)) {
           missingCost++;
-          setLog(ui.log.textContent+'计划 '+row.name+'（'+row.id+'）综合成本无法读取，跳过视频扫描。\n');
+          if(create) setLog(ui.log.textContent+'计划 '+row.name+'（'+row.id+'）综合成本无法读取，跳过视频扫描。\n');
           continue;
         }
-        if(!costPass) { costSkipped++; break; }
+        if(cutoff!==null) { costSkipped++; break; }
         planCount++;
-        setStatus('只读扫描第 '+planCount+' 条投放中的计划：'+row.name, '');
-        await openPlan(row,'create',c);
+        setStatus('只读检查第 '+planCount+' 条计划的'+(create?'视频':'追投任务')+'：'+row.name, '');
+        await openPlan(row,mode,c);
         try {
-          await prepareList(row.id,'create');
-          const rows=[];
-          await walkDetail(row.id,'create',part=>{
-            for (const v of part.rows) rows.push({...v,planId:row.id,planName:row.name});
-          });
-          requireOk(new Set(rows.map(v=>v.id)).size===rows.length,'计划内素材 ID 重复');
-          const ineligible=rows.filter(v=>!eligible(v,c)).length;
-          skippedVideos+=ineligible;
-          const groups=groupVideos(rows,c);
-          const count=groups.reduce((n,g)=>n+g.length,0), excess=rows.length-ineligible-count;
-          videoCount+=count;
-          capped+=excess;
-          if (groups.length) out.push({id:row.id,name:row.name,listPage:page,groups,capped:excess});
+          await prepareList(row.id,mode);
+          await visit(row);
         } finally { await closePlan(); }
       }
       const now=await wait(()=>{const n=plans();return n.page===page?n:false;},'等待计划列表恢复',12000);
       checkDescending(now);
       // 投放中的金额可能增长。仅当计划身份、投放状态或成本筛选结果变化时停止。
-      const band=r=>r.cost===null?'missing':r.cost>c.planCost?'above':'below';
       requireOk(now.total===total && now.size===size && now.rows.every((r,i)=>r.id===b.rows[i].id &&
-        r.running===b.rows[i].running && band(r)===band(b.rows[i])),'计划列表已变化，请重新扫描');
+        (!create || r.running===b.rows[i].running) && band(r)===band(b.rows[i])),'计划列表已变化，请重新扫描');
       if(cutoff!==null || seen.size===total) break;
       b=await turnPlanPage(now,page+1);
       requireOk(b.rows.every(r=>!seen.has(r.id)),'计划跨页重复，请重新扫描');
     }
-    return {out,videoCount,planCount,runningPlanCount,skippedPlans,skippedVideos,costAudit,costSkipped,missingCost,
-      checkedCount:seen.size,total,cutoff,capped};
+    return {planCount,runningPlanCount,skippedPlans,costAudit,costSkipped,missingCost,checkedCount:seen.size,total,cutoff};
   }
-  async function scanClean(c,allPlans) {
-    const out=[]; let taskCount=0, activeCount=0, planCount=0;
-    for (const row of allPlans) {
-      guard(); planCount++;
-      setStatus('只读检查第 '+planCount+'/'+allPlans.length+' 条计划的追投任务：'+row.name,'');
-      await openPlan(row,'clean');
-      try {
-        await prepareList(row.id,'clean');
-        await walkDetail(row.id,'clean',part=>{
-          for (const t of part.rows) {
-            taskCount++;
-            if (t.status==='调控中') activeCount++;
-            if (removable(t,c)) out.push({...t,planId:row.id,planName:row.name,listPage:row.listPage});
-          }
-        });
-      } finally { await closePlan(); }
-    }
-    return {out,taskCount,activeCount,planCount};
+  async function scanCreate(c) {
+    const out=[];
+    let videoCount=0, skippedVideos=0, capped=0;
+    const counts=await scanByPlanCost('create',c,async row=>{
+      const rows=[];
+      await walkDetail(row.id,'create',part=>{
+        for (const v of part.rows) rows.push({...v,planId:row.id,planName:row.name});
+      });
+      requireOk(new Set(rows.map(v=>v.id)).size===rows.length,'计划内素材 ID 重复');
+      const ineligible=rows.filter(v=>!eligible(v,c)).length;
+      skippedVideos+=ineligible;
+      const groups=groupVideos(rows,c);
+      const count=groups.reduce((n,g)=>n+g.length,0), excess=rows.length-ineligible-count;
+      videoCount+=count;
+      capped+=excess;
+      if (groups.length) out.push({id:row.id,name:row.name,listPage:row.listPage,groups,capped:excess});
+    });
+    return {...counts,out,videoCount,skippedVideos,capped};
+  }
+  async function scanClean(c) {
+    const out=[]; let taskCount=0, activeCount=0;
+    const counts=await scanByPlanCost('clean',c,async row=>{
+      await walkDetail(row.id,'clean',part=>{
+        for (const t of part.rows) {
+          taskCount++;
+          if (t.status==='调控中') activeCount++;
+          if (removable(t,c)) out.push({...t,planId:row.id,planName:row.name,planCost:row.cost,listPage:row.listPage});
+        }
+      });
+    });
+    return {...counts,out,taskCount,activeCount};
   }
 
 
@@ -1133,17 +1144,6 @@
     }
     return {done:run.done,total:run.queue.length,skippedVideos:run.skippedVideos};
   }
-  async function listAllPlans() {
-    let all=[], b=await setPlanPage(1), pages=0;
-    while (true) {
-      requireOk(++pages<500,'计划列表页数异常');
-      all.push(...b.rows.map(r=>({...r,listPage:b.page})));
-      if (!b.next) break;
-      b=await turnPlanPage(b,b.page+1);
-    }
-    requireOk(new Set(all.map(p=>p.id)).size===all.length,'计划 ID 重复');
-    return all;
-  }
   async function findTask(planId,taskId) {
     let b=table(planId,'clean'), seen=new Set();
     while (true) {
@@ -1182,7 +1182,12 @@
       try {
         guard();
         setStatus('检查并清理 '+(i+1)+'/'+snap.tasks.length+'：任务 '+item.id,'');
-        await openPlan({id:item.planId,listPage:item.listPage},'clean');
+        const drawer=await openPlan({id:item.planId,listPage:item.listPage},'clean');
+        if(!drawer) {
+          skipped++;
+          setLog(ui.log.textContent+'计划 '+item.planId+' 综合成本未超过 0 元或无法读取，保留任务 '+item.id+'。\n');
+          continue;
+        }
         await prepareList(item.planId,'clean');
         const fresh=await findTask(item.planId,item.id);
         if (!fresh) { skipped++; setLog(ui.log.textContent+'任务 '+item.id+' 已不在列表，可能已结束或已被处理，跳过。\n'); await closePlan(); continue; }
@@ -1205,7 +1210,7 @@
     requireOk(!all('.assist-task-modal').length && !all('.main-vmok-plugin-modal').length,'页面有弹窗，请先关闭再扫描');
     const c={...config}, mode=currentMode;
     validate(c,mode);
-    const result=mode==='create'?await scanCreate(c):await scanClean(c,await listAllPlans());
+    const result=mode==='create'?await scanCreate(c):await scanClean(c);
     guard(); listGuard();
     const {out,...counts}=result;
     snapshot={mode,config:c,createdAt:Date.now(),...counts,...(mode==='create'?{plans:out,excluded:new Set()}:{tasks:out})};
@@ -1213,6 +1218,9 @@
     const n=workCount();
     if(mode==='create') {
       updateSelection(snapshot);
+    } else if(!snapshot.planCount) {
+      setStatus(snapshot.missingCost===snapshot.checkedCount?'未读到计划综合成本，请检查「综合成本(元)」列。未打开计划详情。':
+        '没有读到综合成本大于 0 元的计划，未打开计划详情。','warn');
     } else if(!n) {
       setStatus('没有调控中的任务同时满足成本和 ROI 条件，无需删除。','warn');
     } else {

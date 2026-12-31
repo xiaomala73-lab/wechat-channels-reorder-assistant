@@ -425,12 +425,35 @@ async function testResume(context,url,account,date) {
     await page.evaluate(()=>document.querySelector('main tbody tr').cells[2].innerText='已暂停');
     await run(scan);
     assert(await execute.isDisabled()); assert.match(await status(),/没有投放中的计划/);
+    await get('.tabs .clean').click();
+    // A paused main plan remains in scope when its own cost is positive, even below the creation threshold.
+    const setMainCost=value=>page.evaluate(value=>document.querySelector('main tbody tr').cells[3].innerText=value,value);
+    await setMainCost('0.01\n基础 0.01');
+    await run(scan);
+    assert.equal(await execute.textContent(),'确认删除 1 条');
+    const opens=await page.evaluate(()=>detailOpens);
+    await setMainCost('0.00\n基础 99');
+    await run(execute);
+    assert.match(await status(),/已确认移除 0 条.*跳过 1 条/);
+    assert.deepEqual(await page.evaluate(()=>[detailOpens,actions.length]),[opens,6]);
+    for(const amount of ['0.00\n基础 99','-0.03','-\n基础 100','']) {
+      await setMainCost(amount);
+      await run(scan);
+      assert(await execute.isDisabled());
+      assert.match(await status(),/未打开计划详情/);
+    }
+    assert.equal(await page.evaluate(()=>detailOpens),opens);
+    await setMainCost('0.01\n基础 0.01');
+    await run(scan); await run(execute);
+    assert.deepEqual(await page.evaluate(()=>actions.slice(6)),[['delete','手动追投 ID：201']]);
+    assert(await execute.isDisabled());
     await page.evaluate(()=>{
       document.querySelector('main thead tr').deleteCell(3);
       document.querySelector('main tbody tr').deleteCell(3);
     });
-    await get('.tabs .clean').click(); await run(scan); await run(execute);
-    assert.deepEqual(await page.evaluate(()=>actions.slice(6)),[['delete','手动追投 ID：201']]);
+    await run(scan);
+    assert.match(await status(),/未读到计划综合成本/);
+    assert.equal(await page.evaluate(()=>detailOpens),opens+2);
     assert(await execute.isDisabled());
     await get('.tabs .create').click();
     for(const [width,height] of [[360,520],[410,680],[960,440]]){
@@ -446,6 +469,28 @@ async function testResume(context,url,account,date) {
     await page.setViewportSize({width:1100,height:840});
     await page.evaluate(splitPlans,false);
     await page.evaluate(()=>window.openedPlans=[]);
+    await get('.tabs .clean').click();
+    await run(scan);
+    assert.equal(await execute.textContent(),'确认删除 8 条');
+    assert.deepEqual(await page.evaluate(()=>[sortClicks,pages,openedPlans]),[2,[2],['3001','3002','3003','3004','3005','3006','3007','3008']]);
+    assert.match(await get('.summary').textContent(),/列表已检查 13\/67 条.*降至 ¥0 停止.*成本缺失跳过 4 条/);
+    assert.match(await get('.summary').textContent(),/计划综合成本 ¥0\.01/);
+    assert.equal(await page.evaluate(()=>actions.length),7);
+    await page.evaluate(()=>{
+      window.renderPlans(1);
+      window.pages=[]; window.openedPlans=[];
+      document.querySelector('tr[data-row-key="3001"]').cells[8].innerText='0.00\n基础 50';
+      for(const row of document.querySelectorAll('tr[data-row-key]')) {
+        if(row.cells.length>8 && row.dataset.rowKey!=='3001') row.cells[8].innerText='-';
+      }
+    });
+    await run(scan);
+    assert(await execute.isDisabled());
+    assert.match(await get('.summary').textContent(),/列表已检查 1\/67 条/);
+    assert.deepEqual(await page.evaluate(()=>[pages,openedPlans]),[[],[]]);
+    await page.evaluate(()=>window.renderPlans(1));
+    await get('.tabs .create').click();
+    console.log('PASS clean only positive-cost plans, paused plans, zero cutoff, missing costs, execution recheck, task rules');
     await planCost.fill('1'); await threshold.fill('0.5'); await run(scan);
     assert.match(await status(),/已检查 2\/67 条.*成本达标 1 条.*提前停止/);
     assert.deepEqual(await page.evaluate(()=>[sortClicks,pages]),[2,[]]);

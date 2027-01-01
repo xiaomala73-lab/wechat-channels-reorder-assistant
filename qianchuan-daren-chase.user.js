@@ -3,7 +3,7 @@
 // @namespace    local.qianchuan.daren.chase
 // @downloadURL  https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
 // @updateURL    https://raw.githubusercontent.com/xiaomala73-lab/wechat-channels-reorder-assistant/refs/heads/codex/qianchuan-orchestrator-v0.2.0/qianchuan-daren-chase.user.js
-// @version      0.2.10
+// @version      0.2.11
 // @description  按综合成本降序扫描，创建时视频 ROI 可留空，清理时仅检查计划综合成本大于 0 元的追投任务。分别预览确认。
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
@@ -194,16 +194,28 @@
     requireOk(page && total && size && rows.length===Math.min(size,total-(page-1)*size),'等待计划列表加载');
     requireOk(new Set(rows.map(r=>r.id)).size===rows.length,'计划列表出现重复 ID');
     const costHeader=header.cells[costIndex];
-    const sort=costOrder(costHeader);
+    const {sort,sortButton}=costSort(costHeader);
     const b=paged(rows,pager,page,total,'.aurora-qc-pagination-prev','.aurora-qc-pagination-next');
-    return {...b,pager,costHeader,sort,size,signature:sort+b.signature};
+    return {...b,pager,costHeader,sortButton,sort,size,signature:sort+b.signature};
   }
-  function costOrder(th) {
-    if(!th) return 'none';
+  function costSort(th) {
+    if(!th) return {sort:'none'};
+    // 新表头将排序状态放在指标按钮上，未排序时没有 data-order。只识别当前成本列。
+    const buttons=all('button',th).filter(button=>
+      txt(button).replace(/\s+|[（(]元[）)]/g,'')===PLAN_COST &&
+      (button.hasAttribute('data-order') || /^综合成本(?:[（(]元[）)])?[,，](未排序|升序|降序)$/.test(
+        (button.getAttribute('aria-label')||'').replace(/\s+/g,''))));
+    const sortButton=buttons.length===1?buttons[0]:null;
+    if(buttons.length>1) return {sort:'conflict'};
+    const order=sortButton?.dataset.order;
+    const label=sortButton?.getAttribute('aria-label')?.trim() || '';
     const state=th.getAttribute('aria-sort');
-    const down=state==='descending' || !!th.querySelector('.aurora-qc-table-column-sorter-down.active');
-    const up=state==='ascending' || !!th.querySelector('.aurora-qc-table-column-sorter-up.active');
-    return down===up?'none':down?'desc':'asc';
+    const down=order==='desc' || /[,，]\s*降序$/.test(label) || state==='descending' ||
+      !!th.querySelector('.aurora-qc-table-column-sorter-down.active');
+    const up=order==='asc' || /[,，]\s*升序$/.test(label) || state==='ascending' ||
+      !!th.querySelector('.aurora-qc-table-column-sorter-up.active');
+    if((down && up) || ((down || up) && /[,，]\s*未排序$/.test(label))) return {sort:'conflict'};
+    return {sortButton,sort:down?'desc':up?'asc':'none'};
   }
   function checkDescending(b,previous=Infinity) {
     requireOk(b.total===1 || b.sort==='desc','未确认综合成本降序，请在千川将「综合成本(元)」设为降序后重新扫描');
@@ -222,12 +234,14 @@
     // 千川表头按点击次数循环切换。每次等方向改变、列表稳定后再决定是否再点。
     for(let i=0;b.sort!=='desc' && i<3;i++) {
       const before=b.sort;
-      const arrow=one('.aurora-qc-table-column-sorter-down',b.costHeader,'综合成本降序箭头');
-      click(arrow);
+      const arrows=all('.aurora-qc-table-column-sorter-down',b.costHeader);
+      const control=b.sortButton || (arrows.length===1?arrows[0]:null);
+      requireOk(before!=='conflict' && control && !off(control),'无法确认「综合成本(元)」排序控件，请检查该列表头并设为降序');
+      click(control);
       b=await wait(()=>{
         const next=plans();
-        return next.costHeader && next.sort!==before && next;
-      },'切换综合成本排序，请确认表头排序箭头',10000,600);
+        return next.costHeader && next.sort!=='conflict' && next.sort!==before && next;
+      },'切换综合成本排序，请检查「综合成本(元)」表头',10000,600);
     }
     if(b.page!==1) await setPlanPage(1);
     return wait(()=>{

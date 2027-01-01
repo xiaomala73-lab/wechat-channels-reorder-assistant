@@ -147,7 +147,7 @@ function splitPlans(resumeTest=false) {
       // Keep these IDs distinct from the earlier simulated submissions.
       const row=body.tBodies[0].insertRow(), id=String(window.overlap && i===19?3010:3001+i);
       row.dataset.rowKey=id;
-      const value=th.getAttribute('aria-sort')==='descending'?costs[i]:i;
+      const value=th.getAttribute('aria-sort')==='descending' || th.querySelector('button[data-order="desc"]')?costs[i]:i;
       row.innerHTML='<td></td>'+template.cells[0].outerHTML.replaceAll('1001',id)+
         '<td>投放中<br>保</td>'+'<td></td>'.repeat(5)+'<td>'+(value??'-<br>基础 -')+'</td><td>999</td>';
       row.querySelector('a').onclick=open;
@@ -155,6 +155,71 @@ function splitPlans(resumeTest=false) {
   }
   window.renderPlans=render;
   render(1);
+}
+
+async function testMetricSort(context,url,account,date) {
+  const page=await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(url);
+  await page.evaluate(fixture,{account,date});
+  await page.evaluate(splitPlans,false);
+  await page.evaluate(()=>{
+    const cells=document.querySelector('main thead tr').cells;
+    const th=cells[8];
+    th.onclick=null;
+    window.otherClicks=0;
+    cells[9].innerHTML='<button aria-label="1小时净成交单均综合成本(元)，未排序">1小时净成交单均综合成本(元)</button>';
+    cells[9].firstChild.onclick=()=>window.otherClicks++;
+    window.showSort=order=>{
+      const label={none:'未排序',asc:'升序',desc:'降序'}[order];
+      th.innerHTML='<span class="aurora-qc-table-title-text"><button type="button" aria-label="综合成本(元)，'+label+'">综合成本(元)<svg></svg></button></span>';
+      const button=th.querySelector('button');
+      if(order!=='none') button.dataset.order=order;
+      button.onclick=()=>{
+        window.sortClicks++;
+        window.showSort({none:'asc',asc:'desc',desc:'none'}[order]);
+      };
+      window.renderPlans(1);
+    };
+    window.showSort('desc');
+  });
+  await page.addScriptTag({content:source});
+  const panel=page.locator('#qc-daren-chase-root');
+  const scan=async()=>{
+    await panel.locator('.actions button').nth(1).click();
+    await panel.locator('.stop').waitFor({state:'hidden',timeout:14000});
+  };
+  await panel.locator('.launch').click();
+  await panel.locator('input[aria-label^="计划综合成本"]').fill('1');
+  await panel.locator('input[aria-label^="视频 ROI 门槛"]').fill('1');
+  await scan();
+  assert.match(await panel.locator('.status').textContent(),/成本达标 1 条/);
+  assert.deepEqual(await page.evaluate(()=>[sortClicks,openedPlans]),[0,['3001']]);
+  await page.evaluate(()=>{
+    document.querySelector('th button[data-order]').removeAttribute('data-order');
+    window.openedPlans=[];
+  });
+  await scan();
+  assert.deepEqual(await page.evaluate(()=>[sortClicks,openedPlans]),[0,['3001']]);
+  await page.evaluate(()=>{window.showSort('none');window.openedPlans=[];});
+  await panel.locator('.tabs .clean').click();
+  await scan();
+  assert.equal(await panel.locator('.actions button').last().textContent(),'确认删除 8 条');
+  assert.deepEqual(await page.evaluate(()=>[sortClicks,otherClicks,openedPlans.length,actions]),[2,0,8,[]]);
+  await page.evaluate(()=>{
+    window.showSort('desc');
+    window.openedPlans=[];
+    document.querySelector('th button[data-order]').setAttribute('aria-label','综合成本(元)，升序');
+  });
+  await scan();
+  assert.match(await panel.locator('.status').textContent(),/无法确认.*排序控件/);
+  assert.deepEqual(await page.evaluate(()=>[sortClicks,otherClicks,openedPlans,actions]),[2,0,[],[]]);
+  assert(await panel.locator('.actions button').last().isDisabled());
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS new metric button, pre-sorted, label-only, unsorted to descending, conflicting sort, neighboring metrics');
 }
 
 async function testResume(context,url,account,date) {
@@ -564,6 +629,7 @@ async function testResume(context,url,account,date) {
     assert.deepEqual(errors,[]);
     console.log('PASS cost sorting, early stop in 67 plans, missing and duplicate costs, optional ROI, group caps, offline execution');
     console.log('PASS offline panel, validation, preview, expiry, modes, grouped creation, task deletion, small screens');
+    await testMetricSort(context,targetUrl,account,date);
     await testResume(context,targetUrl,account,date);
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

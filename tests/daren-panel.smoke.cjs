@@ -103,6 +103,7 @@ function splitPlans(resumeTest=false) {
     '0.03<br>基础 0.03','0.02<br>基础 0.02','0.01<br>基础 0.01','-<br>基础 88','基础 100','其他 23','1,23.04','0.00<br>基础 0'];
   window.sortClicks=0;
   window.pages=[];
+  window.planCosts=costs;
   const th=head.rows[0].cells[8];
   if(resumeTest) {
     costs.splice(0,costs.length,...Array.from({length:12},(_,i)=>String(20-i)),'0');
@@ -537,8 +538,8 @@ async function testResume(context,url,account,date) {
     await get('.tabs .clean').click();
     await run(scan);
     assert.equal(await execute.textContent(),'确认删除 8 条');
-    assert.deepEqual(await page.evaluate(()=>[sortClicks,pages,openedPlans]),[2,[2],['3001','3002','3003','3004','3005','3006','3007','3008']]);
-    assert.match(await get('.summary').textContent(),/列表已检查 13\/67 条.*降至 ¥0 停止.*成本缺失跳过 4 条/);
+    assert.deepEqual(await page.evaluate(()=>[sortClicks,pages,openedPlans]),[2,[],['3001','3002','3003','3004','3005','3006','3007','3008']]);
+    assert.match(await get('.summary').textContent(),/列表已检查 9\/67 条.*停止翻页/);
     assert.match(await get('.summary').textContent(),/计划综合成本 ¥0\.01/);
     assert.equal(await page.evaluate(()=>actions.length),7);
     await page.evaluate(()=>{
@@ -553,6 +554,38 @@ async function testResume(context,url,account,date) {
     assert(await execute.isDisabled());
     assert.match(await get('.summary').textContent(),/列表已检查 1\/67 条/);
     assert.deepEqual(await page.evaluate(()=>[pages,openedPlans]),[[],[]]);
+    // A gap in the middle of a loaded page must not hide a later positive cost.
+    await page.evaluate(()=>{
+      const rows=[...document.querySelectorAll('main tbody tr[data-row-key]')].filter(r=>r.cells.length>8);
+      rows[0].cells[8].innerText='3.00';
+      rows[1].cells[8].innerText='-\n基础 -';
+      rows[2].cells[8].innerText='0.01';
+      rows[3].cells[8].innerText='—';
+    });
+    await run(scan);
+    assert.deepEqual(await page.evaluate(()=>[pages,openedPlans]),[[],['3001','3003']]);
+    assert.match(await get('.summary').textContent(),/列表已检查 4\/67 条.*停止翻页.*成本缺失跳过 1 条/);
+    await page.evaluate(()=>{
+      window.openedPlans=[];
+      for(const row of document.querySelectorAll('main tbody tr')) if(row.cells.length>8) row.cells[8].innerText='';
+    });
+    await run(scan);
+    assert(await execute.isDisabled());
+    assert.deepEqual(await page.evaluate(()=>[pages,openedPlans]),[[],[]]);
+    // Page 1 is entirely positive, page 2 contains only placeholders. Never request page 3.
+    await page.evaluate(()=>{
+      window.savedCosts=window.planCosts.slice();
+      window.planCosts.splice(0,window.planCosts.length,...Array(10).fill('0.01'));
+      window.renderPlans(1);
+    });
+    await run(scan);
+    assert.match(await get('.summary').textContent(),/列表已检查 11\/67 条.*停止翻页/);
+    assert.deepEqual(await page.evaluate(()=>[pages,openedPlans.length]),[[2],10]);
+    await page.evaluate(()=>{
+      window.planCosts.splice(0,window.planCosts.length,...window.savedCosts);
+      window.pages=[];window.openedPlans=[];
+    });
+    console.log('PASS clean stops on blank or dash tail, preserves positive rows after gaps, no extra pages');
     await page.evaluate(()=>window.renderPlans(1));
     await get('.tabs .create').click();
     console.log('PASS clean only positive-cost plans, paused plans, zero cutoff, missing costs, execution recheck, task rules');
